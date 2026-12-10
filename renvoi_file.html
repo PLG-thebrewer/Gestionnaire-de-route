@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <style>
+    * { box-sizing: border-box; font-family: Arial, sans-serif; }
+    body { margin: 0; padding: 16px; background: #f9faf8; color: #1b2430; display: flex; flex-direction: column; height: 100vh; }
+    .top { display: flex; gap: 8px; margin-bottom: 10px; }
+    input[type=text] { flex: 1; padding: 9px 12px; border: 2px solid #1155cc; border-radius: 6px; font-size: 13px; background: #fff; outline: none; }
+    .tabs { display: flex; gap: 6px; }
+    .tab { padding: 8px 12px; border: 1px solid #d0d5dd; background: #fff; border-radius: 6px; cursor: pointer; font-size: 12px; font-weight: bold; color: #344054; }
+    .tab.active { background: #1155cc; color: #fff; border-color: #1155cc; }
+    .count { font-size: 11px; color: #667085; margin-bottom: 8px; }
+    .list { flex: 1; overflow-y: auto; border: 1px solid #d9d9d9; border-radius: 8px; background: #fff; padding: 6px; }
+    .card { padding: 10px 12px; border: 1px solid #eaecf0; border-radius: 6px; margin-bottom: 6px; cursor: pointer; display: flex; justify-content: space-between; align-items: center; transition: all .12s; }
+    .card:hover { background: #f2f6ff; border-color: #b2ccff; }
+    .card.selected { background: #e8f0fe; border: 2px solid #1155cc; }
+    .c-main { display: flex; flex-direction: column; gap: 3px; }
+    .c-title { font-weight: bold; font-size: 13px; color: #101828; }
+    .c-sub { font-size: 12px; color: #475467; }
+    .badges { display: flex; gap: 6px; align-items: center; flex-shrink: 0; }
+    .badge { padding: 3px 8px; border-radius: 12px; font-size: 11px; font-weight: bold; }
+    .b-marc { background: #f3e8ff; color: #6b21a8; }
+    .b-chris { background: #dcfce7; color: #166534; }
+    .b-suivi { background: #fef3c7; color: #92400e; }
+    .footer { margin-top: 12px; padding-top: 12px; border-top: 1px solid #d9d9d9; display: flex; flex-direction: column; gap: 8px; }
+    .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+    .chip { padding: 4px 9px; background: #f3f3f3; border: 1px solid #d9d9d9; border-radius: 14px; font-size: 11px; cursor: pointer; }
+    .chip:hover { background: #e5e7eb; }
+    .actions { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 4px; }
+    .dest-info { font-size: 12px; color: #344054; }
+    .btns { display: flex; gap: 8px; }
+    button.cancel { padding: 9px 14px; border: 1px solid #d0d5dd; background: #fff; border-radius: 6px; cursor: pointer; font-size: 13px; }
+    button.submit { padding: 9px 16px; border: none; background: #1155cc; color: #fff; border-radius: 6px; cursor: pointer; font-size: 13px; font-weight: bold; }
+    button.submit:disabled { background: #98a2b3; cursor: not-allowed; }
+    .err { color: #b42318; font-size: 12px; display: none; }
+  </style>
+</head>
+<body>
+  <div class="top">
+    <input type="text" id="q" placeholder="Rechercher un client, secteur ou no de bon…" autofocus>
+    <div class="tabs">
+      <button class="tab active" data-tech="">Tous</button>
+      <button class="tab" data-tech="Marc">Marc</button>
+      <button class="tab" data-tech="Christian">Christian</button>
+    </div>
+  </div>
+  <div class="count" id="cnt">Chargement des rendez-vous cédulés…</div>
+  <div class="list" id="list"></div>
+  <div class="footer">
+    <div class="chips">
+      <span class="chip" onclick="setRaison('Annulé par le client')">Annulé par le client</span>
+      <span class="chip" onclick="setRaison('Empêchement technicien')">Empêchement technicien</span>
+      <span class="chip" onclick="setRaison('Reporté à plus tard')">Reporté à plus tard</span>
+      <span class="chip" onclick="setRaison('Client absent')">Client absent</span>
+    </div>
+    <input type="text" id="raison" placeholder="Raison du retour en file (optionnel)…">
+    <div class="err" id="err"></div>
+    <div class="actions">
+      <div class="dest-info" id="destInfo">Sélectionne un rendez-vous ci-dessus.</div>
+      <div class="btns">
+        <button class="cancel" onclick="google.script.host.close()">Fermer</button>
+        <button class="submit" id="btnGo" disabled onclick="valider()">Renvoyer en file</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    var ITEMS = [];
+    var sel = null, techFilter = '';
+
+    function norm(s) {
+      return (s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    }
+
+    function setRaison(t) {
+      document.getElementById('raison').value = t;
+    }
+
+    function render() {
+      var q = norm(document.getElementById('q').value);
+      var f = ITEMS.filter(function (x) {
+        if (techFilter && x.technicien !== techFilter) return false;
+        if (!q) return true;
+        return norm(x.client + ' ' + x.secteur + ' ' + x.bon + ' ' + x.dateRdv).indexOf(q) !== -1;
+      });
+      document.getElementById('cnt').textContent = f.length + ' rendez-vous cédulé(s) affiché(s)';
+      var el = document.getElementById('list');
+      el.innerHTML = '';
+      f.forEach(function (x) {
+        var d = document.createElement('div');
+        d.className = 'card' + (sel && sel.id === x.id ? ' selected' : '');
+        var bTech = x.technicien === 'Marc' ? 'b-marc' : 'b-chris';
+        d.innerHTML =
+          '<div class="c-main">' +
+            '<div class="c-title">' + x.client + (x.bon ? ' · ' + x.bon : '') + '</div>' +
+            '<div class="c-sub">' + x.dateRdv + (x.secteur ? ' · ' + x.secteur : '') + '</div>' +
+          '</div>' +
+          '<div class="badges">' +
+            (x.type === 'Suivi' ? '<span class="badge b-suivi">Suivi</span>' : '') +
+            '<span class="badge ' + bTech + '">' + x.technicien + '</span>' +
+          '</div>';
+        d.onclick = function () {
+          sel = x;
+          document.getElementById('btnGo').disabled = false;
+          document.getElementById('destInfo').innerHTML = 'Destination : <b>' + x.dest + '</b>';
+          render();
+        };
+        el.appendChild(d);
+      });
+    }
+
+    document.getElementById('q').addEventListener('input', render);
+    document.querySelectorAll('.tab').forEach(function (b) {
+      b.onclick = function () {
+        document.querySelectorAll('.tab').forEach(function (t) { t.classList.remove('active'); });
+        b.classList.add('active');
+        techFilter = b.getAttribute('data-tech');
+        render();
+      };
+    });
+
+    function valider() {
+      if (!sel) return;
+      var btn = document.getElementById('btnGo');
+      btn.disabled = true;
+      btn.textContent = 'Renvoi en cours…';
+      var err = document.getElementById('err');
+      err.style.display = 'none';
+
+      google.script.run
+        .withSuccessHandler(function () { google.script.host.close(); })
+        .withFailureHandler(function (e) {
+          err.textContent = e.message || String(e);
+          err.style.display = 'block';
+          btn.disabled = false;
+          btn.textContent = 'Renvoyer en file';
+        })
+        .executerRenvoiEnFile({
+          id: sel.id,
+          calendrier: sel.calendrier,
+          dest: sel.dest,
+          client: sel.client,
+          technicien: sel.technicien,
+          raison: document.getElementById('raison').value
+        });
+    }
+
+    google.script.run
+      .withSuccessHandler(function (data) { ITEMS = data || []; render(); })
+      .withFailureHandler(function (e) {
+        document.getElementById('cnt').textContent = 'Erreur de chargement : ' + (e.message || e);
+      })
+      .obtenirItemsRdvsCedules();
+  </script>
+</body>
+</html>

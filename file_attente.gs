@@ -16,17 +16,19 @@
  *   - le référent et la priorité, de la description (Tanguay, Phoenix) ;
  *   - le technicien voulu, d'une ligne "marc" ou "christian" ;
  *   - l'état, des notes habituelles ("lm 23-11", "attendre pièce") ;
+ *   - la validation du 1er contact (présence de "TRAVAIL :" dans la fiche) ;
+ *   - la présence du bon PDF en pièce jointe ;
  *   - des alertes quand quelque chose cloche (adresse absente, secteur
- *     du titre différent de la ville de l'adresse).
+ *     du titre différent de la ville de l'adresse, bon PDF manquant).
  *
  * Les codes de secteur et les référents sont traduits par l'onglet
  * "Correspondances", que l'utilisatrice peut corriger et compléter : un
  * code inconnu ressort en alerte, il suffit de l'y ajouter.
  *
  * Chaque ligne reçoit aussi des colonnes calculées, que les tableaux de
- * bord lisent par formules : le statut (prêt ou bloqué, et pourquoi), le
- * nombre de rendez-vous du même client, le lien vers l'événement dans
- * Google Agenda et un texte de recherche sans accents.
+ * bord lisent par formules : le statut (1er contact à faire, prêt ou
+ * bloqué, et pourquoi), le nombre de rendez-vous du même client, le lien
+ * vers l'événement dans Google Agenda et un texte de recherche sans accents.
  *
  * RÈGLE ABSOLUE : ce fichier ne modifie AUCUN calendrier. Il ne fait que
  * lire. L'onglet est reconstruit au complet à chaque appel ; rien n'y est
@@ -83,21 +85,22 @@ var ZONES_FAITES_PAR_FELIX = ['Bas-Saguenay'];
 // Statuts écrits dans la colonne Statut. Les tableaux de bord et leurs
 // couleurs s'appuient sur ces textes : les changer ici oblige à ajuster
 // les règles de couleur des onglets.
-var STATUT_PRET          = 'Prêt';
-var STATUT_RAPPEL        = 'Rappel à faire';
-var STATUT_REPORTE       = 'Reporté, à suivre';
-var STATUT_ANNULATION    = 'Annulation, à suivre';
-var STATUT_ATTENTE_PIECE = 'Attente pièce';
-var STATUT_FELIX         = 'Fait par Félix';
+var STATUT_PREMIER_CONTACT = '1er contact à faire';
+var STATUT_PRET            = 'Prêt';
+var STATUT_RAPPEL          = 'Rappel à faire';
+var STATUT_REPORTE         = 'Reporté, à suivre';
+var STATUT_ANNULATION      = 'Annulation, à suivre';
+var STATUT_ATTENTE_PIECE   = 'Attente pièce';
+var STATUT_FELIX           = 'Fait par Félix';
 // Rendez-vous déjà placé dans le calendrier d'un technicien, à venir.
-var STATUT_CEDULE        = 'Cédulé';
+var STATUT_CEDULE          = 'Cédulé';
 
 var ENTETES_FILE = [
   'Priorité', 'Jours', 'Reçu le', 'Zone', 'Secteur', 'Client', 'Référent', 'No de bon',
   'Type', 'Technicien', 'État', 'Téléphone', 'Adresse', 'Alerte', 'Note',
   'Titre au calendrier', 'ID événement',
   'Statut', 'Prêt', 'Nb RDV client', 'Lien agenda', 'Recherche', 'Choix', 'Calendrier', 'Mis à jour',
-  'Date du RDV'
+  'Date du RDV', 'Bon PDF'
 ];
 
 // Position (à partir de 1) des colonnes qui doivent rester de vrais nombres.
@@ -106,7 +109,7 @@ var COLONNES_NOMBRE_FILE = [1, 2, 20];
 // Largeur de chaque colonne de l'onglet À céduler, appliquée seulement à
 // sa création (ensuite, les largeurs ajustées à la main sont respectées).
 var LARGEURS_FILE = [60, 50, 85, 110, 130, 210, 120, 100, 60, 85, 190, 110, 280, 220, 320, 240, 60,
-                     140, 50, 60, 90, 200, 260, 120, 120, 120];
+                     150, 50, 60, 90, 200, 260, 120, 120, 120, 75];
 
 // ---------------------------------------------------------------------------
 // POINT D'ENTRÉE
@@ -145,15 +148,17 @@ function mettreAJourFileAttente(silencieux) {
   ecrireFile_(ss, lignes, tz, maintenant);
   if (actif) { ss.setActiveSheet(actif); }
 
-  var nbRdv = 0, nbPrets = 0, nbAlertes = 0, nbCedules = 0;
+  var nbRdv = 0, nbPrets = 0, nbPremierContact = 0, nbAlertes = 0, nbCedules = 0;
   for (var k = 0; k < lignes.length; k++) {
     if (lignes[k].dateRdv) { nbCedules++; continue; }
     if (lignes[k].priorite !== PRIORITE_NOTE) { nbRdv++; }
     if (lignes[k].pret === 'OUI') { nbPrets++; }
+    if (lignes[k].statut === STATUT_PREMIER_CONTACT) { nbPremierContact++; }
     if (lignes[k].alerte) { nbAlertes++; }
   }
 
-  var message = nbRdv + ' rendez-vous pas encore cédulés, dont ' + nbPrets + ' prêts à céduler.\n' +
+  var message = nbRdv + ' rendez-vous pas encore cédulés, dont ' + nbPrets + ' prêts à céduler' +
+    (nbPremierContact ? ' et ' + nbPremierContact + ' en attente du 1er contact' : '') + '.\n' +
     nbCedules + ' rendez-vous déjà cédulés et à venir.';
   if (nbAlertes) {
     message += '\n\n' + nbAlertes + ' ligne(s) avec une alerte, à regarder dans la colonne Alerte.';
@@ -174,9 +179,9 @@ function mettreAJourFileAttente(silencieux) {
  * calendriers des techniciens, et retourne { evenements, introuvables }.
  * Chaque événement est ramené à un objet simple, sans rien qui dépende
  * encore du calendrier : { suivi, titre, lieu, description, cree, id,
- * calendrier, lien }. La description est déjà convertie en texte, un
- * élément par ligne. Un rendez-vous déjà cédulé porte en plus
- * { dateRdv, technicienCedule }.
+ * calendrier, lien, aPdf, apiDisponible }. La description est déjà
+ * convertie en texte, un élément par ligne. Un rendez-vous déjà cédulé
+ * porte en plus { dateRdv, technicienCedule }.
  */
 function lireEvenementsFile_(ss, techniciens) {
   var maintenant = new Date();
@@ -198,10 +203,11 @@ function lireEvenementsFile_(ss, techniciens) {
     }
     if (!cal) { introuvables.push(voulu.nom); continue; }
 
-    var liens = liensAgenda_(cal.getId(), debut, fin);
+    var meta = infosAgendaFile_(cal.getId(), debut, fin, true);
     var events = cal.getEvents(debut, fin);
     for (var i = 0; i < events.length; i++) {
       var ev = events[i];
+      var infoApi = meta.parUid[ev.getId()] || {};
       evenements.push({
         suivi: voulu.suivi,
         titre: ev.getTitle() || '',
@@ -210,7 +216,9 @@ function lireEvenementsFile_(ss, techniciens) {
         cree: ev.getDateCreated(),
         id: ev.getId(),
         calendrier: cal.getName(),
-        lien: liens[ev.getId()] || lienAgenda_(ev.getId(), cal.getId())
+        lien: infoApi.lien || lienAgenda_(ev.getId(), cal.getId()),
+        aPdf: meta.disponible ? !!infoApi.aPdf : true,
+        apiDisponible: meta.disponible
       });
     }
   }
@@ -224,8 +232,6 @@ function lireEvenementsFile_(ss, techniciens) {
     var nomCalTech = nomCalendrierTechnicien_(ss, noms[t]);
     var calTech = null;
     if (nomCalTech) {
-      // Même recherche que l'optimiseur de routes (nom exact), puis une
-      // recherche plus souple, sans accents ni casse.
       var exacts = CalendarApp.getCalendarsByName(nomCalTech);
       if (exacts.length) { calTech = exacts[0]; }
       for (var q = 0; !calTech && q < tousLesCalendriers.length; q++) {
@@ -234,13 +240,14 @@ function lireEvenementsFile_(ss, techniciens) {
     }
     if (!calTech) { introuvables.push((nomCalTech || 'calendrier') + ' (' + noms[t] + ')'); continue; }
 
-    var liensTech = liensAgenda_(calTech.getId(), aujourdhui, fin);
+    var metaTech = infosAgendaFile_(calTech.getId(), aujourdhui, fin, false);
     var rdvs = calTech.getEvents(aujourdhui, fin);
     for (var j = 0; j < rdvs.length; j++) {
       var rdv = rdvs[j];
       if (rdv.isAllDayEvent()) { continue; }
       if (normaliser_(rdv.getTitle() || '').indexOf('conge') === 0) { continue; }
       if (typeof genreEvenementSpecial_ === 'function' && genreEvenementSpecial_(rdv)) { continue; }
+      var infoTech = metaTech.parUid[rdv.getId()] || {};
       evenements.push({
         suivi: false,
         titre: rdv.getTitle() || '',
@@ -249,7 +256,9 @@ function lireEvenementsFile_(ss, techniciens) {
         cree: rdv.getDateCreated(),
         id: rdv.getId(),
         calendrier: calTech.getName(),
-        lien: liensTech[rdv.getId()] || lienAgenda_(rdv.getId(), calTech.getId()),
+        lien: infoTech.lien || lienAgenda_(rdv.getId(), calTech.getId()),
+        aPdf: true,
+        apiDisponible: metaTech.disponible,
         dateRdv: rdv.getStartTime(),
         technicienCedule: noms[t]
       });
@@ -260,17 +269,18 @@ function lireEvenementsFile_(ss, techniciens) {
 }
 
 /**
- * Lien officiel de chaque événement d'un calendrier, tel que Google le
- * fournit (service avancé "Google Calendar API", à activer dans
- * l'éditeur). Un seul appel par calendrier, ou presque : la liste arrive
- * par pages de 2500. Retourne { identifiant de l'événement : lien },
- * avec le même identifiant que CalendarApp ("...@google.com").
- *
- * Si le service n'est pas activé ou échoue, retourne ce qui a été lu :
- * les liens manquants sont alors bâtis par lienAgenda_.
+ * Récupère en un appel par calendrier (via Google Calendar API) le lien
+ * officiel htmlLink et, pour les calendriers de file, la présence d'une
+ * pièce jointe PDF sur chaque événement.
+ * Retourne { disponible: boolean, parUid: { uid: { lien, aPdf } } }.
  */
-function liensAgenda_(idCalendrier, debut, fin) {
-  var liens = {};
+function infosAgendaFile_(idCalendrier, debut, fin, lirePiecesJointes) {
+  var parUid = {};
+  var disponible = false;
+  var fields = lirePiecesJointes
+    ? 'nextPageToken,items(iCalUID,htmlLink,attachments(mimeType,title))'
+    : 'nextPageToken,items(iCalUID,htmlLink)';
+
   try {
     var jeton = null;
     do {
@@ -279,15 +289,30 @@ function liensAgenda_(idCalendrier, debut, fin) {
         timeMax: fin.toISOString(),
         singleEvents: true,
         maxResults: 2500,
-        fields: 'nextPageToken,items(iCalUID,htmlLink)'
+        fields: fields
       };
       if (jeton) { options.pageToken = jeton; }
 
       var reponse = Calendar.Events.list(idCalendrier, options);
+      disponible = true;
       var items = reponse.items || [];
       for (var i = 0; i < items.length; i++) {
-        if (items[i].iCalUID && items[i].htmlLink && !liens[items[i].iCalUID]) {
-          liens[items[i].iCalUID] = items[i].htmlLink;
+        var uid = items[i].iCalUID;
+        if (!uid) { continue; }
+        var aPdf = false;
+        if (lirePiecesJointes) {
+          var atts = items[i].attachments || [];
+          for (var a = 0; a < atts.length; a++) {
+            var mime = String(atts[a].mimeType || '').toLowerCase();
+            var titre = String(atts[a].title || '').toLowerCase();
+            if (mime.indexOf('pdf') !== -1 || /\.pdf$/i.test(titre)) { aPdf = true; break; }
+          }
+        }
+        if (!parUid[uid]) {
+          parUid[uid] = { lien: items[i].htmlLink || '', aPdf: aPdf };
+        } else {
+          if (!parUid[uid].lien && items[i].htmlLink) { parUid[uid].lien = items[i].htmlLink; }
+          if (aPdf) { parUid[uid].aPdf = true; }
         }
       }
       jeton = reponse.nextPageToken;
@@ -295,11 +320,11 @@ function liensAgenda_(idCalendrier, debut, fin) {
   } catch (e) {
     // Service avancé absent ou refusé : on se rabat sur lienAgenda_.
   }
-  return liens;
+  return { disponible: disponible, parUid: parUid };
 }
 
 /**
- * Lien de secours vers un événement, bâti à la main quand liensAgenda_
+ * Lien de secours vers un événement, bâti à la main quand infosAgendaFile_
  * n'a rien donné. Google encode ensemble l'identifiant de l'événement
  * (sans son "@google.com") et celui du calendrier, dont il abrège la fin.
  */
@@ -395,7 +420,6 @@ function ecrireFile_(ss, lignes, tz, maintenant) {
   var filtre = feuille.getFilter();
   if (filtre) { filtre.remove(); }
 
-  // Un onglet créé par une version précédente a moins de colonnes.
   if (feuille.getMaxColumns() < nbCols) {
     feuille.insertColumnsAfter(feuille.getMaxColumns(), nbCols - feuille.getMaxColumns());
   }
@@ -421,14 +445,11 @@ function ecrireFile_(ss, lignes, tz, maintenant) {
         L.titre, L.id,
         L.statut, L.pret, L.nbClient, L.lien, L.recherche, L.choix, L.calendrier,
         (i === 0) ? horodatage : '',
-        L.dateRdv ? Utilities.formatDate(L.dateRdv, tz, 'yyyy-MM-dd HH:mm') : ''
+        L.dateRdv ? Utilities.formatDate(L.dateRdv, tz, 'yyyy-MM-dd HH:mm') : '',
+        L.bonPdf || 'OUI'
       ]);
     }
 
-    // Texte brut partout (un téléphone qui commence par "+" ou un titre
-    // qui commence par "=" serait sinon pris pour une formule), sauf les
-    // colonnes de nombres, qui doivent rester de vrais nombres pour le tri
-    // et pour les formules des tableaux de bord.
     var plage = feuille.getRange(2, 1, nbLignes, nbCols);
     plage.setNumberFormat('@');
     feuille.getRange(2, 1, nbLignes, 2).setNumberFormat('0');
@@ -461,8 +482,6 @@ function creerFeuilleFile_(ss) {
   feuille.getRange(2, 1, feuille.getMaxRows() - 1, 2).setHorizontalAlignment('center');
   feuille.hideColumns(17);   // l'ID d'événement, utile au code seulement
 
-  // Trois repères visuels, posés une fois pour toutes : priorité 1,
-  // longue attente, alerte.
   var colPriorite = feuille.getRange('A2:A');
   var colJours    = feuille.getRange('B2:B');
   var colAlerte   = feuille.getRange('N2:N');
@@ -504,6 +523,15 @@ function texteDescription_(description) {
     .replace(/&amp;/g, '&')
     .replace(/\r/g, '')
     .trim();
+}
+
+/**
+ * Vérifie si la description contient déjà une fiche uniforme validée au
+ * 1er contact téléphonique (présence de la ligne "TRAVAIL :").
+ */
+function estFichePremierContactValidee_(description) {
+  var texte = texteDescription_(description);
+  return /(?:^|\n)\s*TRAVAIL\s*:/i.test(texte);
 }
 
 /**
@@ -567,7 +595,7 @@ function trouverEntete_(valeurs, entete) {
  * Analyse un événement d'un calendrier d'attente et retourne la ligne à
  * afficher, ou null s'il ne s'agit pas d'un rendez-vous (CONGÉ, etc.).
  *
- * evenement : { suivi, titre, lieu, description, cree, id, calendrier, lien }.
+ * evenement : { suivi, titre, lieu, description, cree, id, calendrier, lien, aPdf }.
  */
 function analyserEvenementFile_(evenement, correspondances, techniciens, maintenant) {
   var titre = String(evenement.titre || '').trim();
@@ -580,17 +608,17 @@ function analyserEvenementFile_(evenement, correspondances, techniciens, mainten
   var jours = Math.max(0, Math.floor((maintenant.getTime() - evenement.cree.getTime()) / 86400000));
 
   // Ni adresse ni "/" dans le titre : une note que l'utilisatrice s'est
-  // laissée ("pieces tanguay"), pas un client à céduler. On la montre
-  // quand même, à la toute fin, plutôt que de la faire disparaître.
+  // laissée ("pieces tanguay"), pas un client à céduler.
   if (!lieu && titre.indexOf('/') === -1) {
-    if (evenement.dateRdv) { return null; }   // dans un calendrier de technicien : pas un rendez-vous
+    if (evenement.dateRdv) { return null; }
     return {
       priorite: PRIORITE_NOTE, jours: jours, cree: evenement.cree,
       zone: '', secteur: '', client: titre, referent: '', bon: '',
       type: 'Note', technicien: '', etat: '', telephone: '', adresse: '',
       alerte: '', note: uneLigne_(description, 200), titre: titre, id: evenement.id,
       statut: '', pret: 'NON', nbClient: '', lien: evenement.lien || '',
-      recherche: '', choix: '', calendrier: evenement.calendrier || ''
+      recherche: '', choix: '', calendrier: evenement.calendrier || '',
+      bonPdf: 'OUI'
     };
   }
 
@@ -614,14 +642,16 @@ function analyserEvenementFile_(evenement, correspondances, techniciens, mainten
     alertes.push('Secteur introuvable');
   }
 
-  // L'adresse dit-elle la même chose que le titre ? Une ville inconnue
-  // de Correspondances est presque toujours une adresse mal reconnue par
-  // Google Maps (un client de Jonquière placé à Trois-Rivières).
   if (lieu && parAdresse.ville && !parAdresse.trouve) {
     alertes.push('Ville de l\'adresse inconnue : ' + parAdresse.ville);
   } else if (parTitre && parAdresse.trouve && parAdresse.trouve.secteur !== SECTEUR_GENERIQUE &&
              !memeSecteur_(parTitre.secteur, parAdresse.trouve.secteur)) {
     alertes.push('Titre : ' + parTitre.secteur + ', adresse : ' + parAdresse.trouve.secteur);
+  }
+
+  var aBonPdf = (evenement.aPdf !== false);
+  if (!evenement.dateRdv && !aBonPdf) {
+    alertes.push('Bon PDF manquant');
   }
 
   var ref = trouverReferent_(descNorm, correspondances.referents);
@@ -653,7 +683,8 @@ function analyserEvenementFile_(evenement, correspondances, techniciens, mainten
     nbClient: 1,
     lien: evenement.lien || '',
     choix: '',
-    calendrier: evenement.calendrier || ''
+    calendrier: evenement.calendrier || '',
+    bonPdf: aBonPdf ? 'OUI' : 'NON'
   };
 
   if (evenement.dateRdv) {
@@ -662,9 +693,16 @@ function analyserEvenementFile_(evenement, correspondances, techniciens, mainten
     ligne.technicien = evenement.technicienCedule || ligne.technicien;
     ligne.statut = STATUT_CEDULE;
     ligne.pret = 'NON';
+    ligne.bonPdf = 'OUI';
   } else {
-    ligne.statut = statutFile_(ligne, texteTags);
-    ligne.pret = (STATUTS_PRETS.indexOf(ligne.statut) !== -1) ? 'OUI' : 'NON';
+    var statutBase = statutFile_(ligne, texteTags);
+    if (statutBase === STATUT_PRET && !estFichePremierContactValidee_(description)) {
+      ligne.statut = STATUT_PREMIER_CONTACT;
+      ligne.pret = 'NON';
+    } else {
+      ligne.statut = statutBase;
+      ligne.pret = (aBonPdf && STATUTS_PRETS.indexOf(ligne.statut) !== -1) ? 'OUI' : 'NON';
+    }
   }
   ligne.recherche = texteRecherche_(ligne, description);
   return ligne;
@@ -679,13 +717,11 @@ var STATUTS_PRETS = [STATUT_PRET, STATUT_RAPPEL, STATUT_REPORTE, STATUT_ANNULATI
  *   - Fait par Félix : zone qu'il couvre lui-même (sans technicien nommé),
  *     "c'est Félix qui va le faire", ou tag #FELIX ;
  *   - Attente pièce : "attendre la pièce", "manque une pièce", ou, pour un
- *     appel, "envoyé à Félix" (la pièce n'est pas encore arrivée : quand
- *     elle arrive, le rendez-vous est recréé dans le calendrier pièces) ;
+ *     appel, "envoyé à Félix" ;
  *   - Annulation, Reporté, Rappel : le dossier reste à céduler, mais un
  *     suivi est à faire auprès du client ;
- *   - Prêt.
- *
- * texteTags : titre et description normalisés (sans accents ni casse).
+ *   - Prêt (ensuite affiné en "1er contact à faire" si la fiche uniforme
+ *     n'a pas encore été enregistrée).
  */
 function statutFile_(ligne, texteTags) {
   var t = String(texteTags || '');
@@ -741,8 +777,6 @@ function completerFile_(lignes) {
   var dejaVus = {};
   for (var k = 0; k < lignes.length; k++) {
     var L = lignes[k];
-    // Un rendez-vous déjà cédulé ne compte pas dans les jumelages et n'a
-    // pas de libellé : il ne doit pas être offert dans la liste de choix.
     if (L.priorite === PRIORITE_NOTE || L.dateRdv) { continue; }
 
     L.nbClient = parClient[cleFile_(L.client)] || 1;
@@ -756,15 +790,6 @@ function completerFile_(lignes) {
 
 /**
  * Découpe un titre d'événement en { code, client }.
- *
- * Forme habituelle : "03-12/ alma / GILLES GAGNON / MONIQUE SIMARD",
- * soit une date de saisie, le code de secteur, puis le ou les noms. La
- * date est facultative et s'écrit de bien des façons ("02-DEC/",
- * "09/09 ", "26+10 /") ; elle est retirée sans être interprétée. Les
- * tags ([SUIVI], #BRIS) sont retirés aussi.
- *
- * Sans "/" pour séparer le code du nom ("LA DORÉ  NADIA DUPUIS"), on
- * cherche si le début du titre est un code connu de Correspondances.
  */
 function decouperTitreFile_(titre, secteurs) {
   var MOIS = '(?:janv?|f[ée]v|mars?|avr|mai|juin|juil|ao[uû]t|sept?|oct|nov|d[ée]c)[a-zéû]*';
@@ -786,7 +811,6 @@ function decouperTitreFile_(titre, secteurs) {
     return { code: parts[0], client: parts.slice(1).join(' / ') };
   }
 
-  // Un seul morceau : le code est peut-être collé au nom, sans "/".
   var seul = parts[0] || '';
   var mots = seul.split(' ');
   for (var n = Math.min(3, mots.length - 1); n >= 1; n--) {
@@ -801,9 +825,6 @@ function decouperTitreFile_(titre, secteurs) {
 /**
  * Ville d'une adresse telle que Google Maps l'écrit ("..., Jonquière,
  * QC G7X 7V3, Canada") et sa correspondance dans la table des secteurs.
- * Retourne { ville, trouve } ; ville est '' si l'adresse n'a pas cette
- * forme (adresse tapée à la main), trouve est null si la ville n'est
- * pas dans Correspondances.
  */
 function secteurDepuisAdresse_(lieu, secteurs) {
   var propre = String(lieu || '').replace(/Ã©|ã©/g, 'é');
@@ -814,21 +835,11 @@ function secteurDepuisAdresse_(lieu, secteurs) {
   return { ville: ville, trouve: secteurs[cleFile_(ville)] || null };
 }
 
-/**
- * Deux secteurs sont "le même" si l'un des noms commence par l'autre :
- * une adresse à "Chicoutimi" ne contredit pas un titre "Chicoutimi-Nord",
- * Google Maps ne fait simplement pas la différence.
- */
 function memeSecteur_(a, b) {
   var x = cleFile_(a), y = cleFile_(b);
   return x === y || x.indexOf(y) === 0 || y.indexOf(x) === 0;
 }
 
-/**
- * Le référent est le premier mot-clé de Correspondances qui apparaît
- * dans la description. "Premier" compte : "PHOENIX 1086984, pièce au
- * magasin Tanguay" est un dossier Phoenix.
- */
 function trouverReferent_(descNorm, referents) {
   var meilleur = null, meilleurePosition = -1;
   for (var i = 0; i < referents.length; i++) {
@@ -842,11 +853,6 @@ function trouverReferent_(descNorm, referents) {
   return meilleur;
 }
 
-/**
- * Numéro de bon de travail : le premier numéro des deux premières
- * lignes de la description qui n'est pas un téléphone. Reconnaît les
- * formes mv2026166, CS037237, SO-3699428, 10680074-001, 1024348.
- */
 function trouverNumeroBon_(description) {
   var debut = String(description || '').split('\n').slice(0, 2).join(' ')
     .replace(/\(?\d{3}\)?[\s\-+.]?\d{3}[\s\-+.]?\d{4}/g, ' ');
@@ -855,10 +861,6 @@ function trouverNumeroBon_(description) {
   return m ? m[1].replace(/\s+/g, '').toUpperCase() : '';
 }
 
-/**
- * Les deux premiers numéros de téléphone de la description, remis sous
- * la forme 418-555-1234.
- */
 function trouverTelephones_(description) {
   var re = /\(?(\d{3})\)?[\s\-+.]?(\d{3})[\s\-+.]?(\d{4})(?!\d)/g;
   var trouves = [], m;
@@ -870,14 +872,6 @@ function trouverTelephones_(description) {
   return trouves.join(' / ');
 }
 
-/**
- * Technicien voulu pour ce rendez-vous, si la description le dit. On
- * reste prudent, pour ne pas prendre une signature ("merci Marc") ou le
- * prénom d'un client pour une consigne. Le nom est retenu seulement si :
- *   - il est seul sur sa ligne ;
- *   - ou la ligne dit "pour marc" ;
- *   - ou il termine une ligne qui parle de pièces à l'entrepôt.
- */
 function trouverTechnicien_(description, techniciens) {
   var lignes = String(description || '').split('\n');
 
@@ -901,14 +895,9 @@ function trouverTechnicien_(description, techniciens) {
   return '';
 }
 
-/**
- * Résume l'état d'un dossier à partir des notes habituelles de la
- * description. Plusieurs états peuvent se cumuler.
- */
 function trouverEtat_(descNorm) {
   var etats = [];
 
-  // "lm 23-11", "lm  13*10", "LM 06-07" : on garde le dernier message laissé.
   var reLm = /\blm\s*(?:dimanche|lundi|mardi|mercredi|jeudi|vendredi|samedi)?\s*(\d{1,2})\s*[-+*\/]\s*(\d{1,2})/g;
   var m, dernier = null;
   while ((m = reLm.exec(descNorm)) !== null) { dernier = m; }

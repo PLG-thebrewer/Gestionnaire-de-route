@@ -2,14 +2,8 @@
  * INTERFACE
  *
  * Tout ce qui touche à l'interaction humaine avec le tableau de bord :
- * le menu du haut et la gestion des cases à cocher de sélection de
+ * les menus du haut et la gestion des cases à cocher de sélection de
  * route. Dépend des constantes définies dans config.gs.
- *
- * Rappel : onOpen et onEdit sont des déclencheurs simples, un seul de
- * chaque par projet. Ne pas les redéclarer ailleurs.
- *
- * La ligne des cases à cocher (LIGNE_CHECKBOX) est retrouvée par son
- * libellé en colonne A, voir lireMiseEnPageTableau_ dans config.gs.
  */
 
 // ---------------------------------------------------------------------------
@@ -20,28 +14,23 @@ function onOpen() {
   SpreadsheetApp.getUi()
     .createMenu('Routes')
     .addItem('🔄 Charger et optimiser', 'chargerEtOptimiser')
-    .addItem('🗓️ Construire le calendrier', 'construireCalendrier')
     .addItem('📋 Copier la route sélectionnée', 'copierRouteSelectionnee')
+    .addItem('➕ Ajouter le RDV sélectionné à la journée', 'ajouterRdvAJournee')
+    .addSeparator()
+    .addItem('🔁 Tout synchroniser', 'synchroniserTout')
     .addToUi();
 
   SpreadsheetApp.getUi()
     .createMenu('Céduler')
-    .addItem('📥 Mettre à jour la file À céduler', 'mettreAJourFileAttente')
-    .addItem('👥 Mettre à jour les agendas des techniciens', 'mettreAJourAgendaTechs')
+    .addItem('💾 Enregistrer la fiche (1er contact)', 'enregistrerFichePremierContact')
+    .addItem('✅ Céduler le RDV', 'cedulerRdvChoisi')
+    .addItem('↩️ Retourner à la file', 'renvoyerRdvEnFile')
+    .addItem('🖨️ Imprimer la liste', 'imprimerListeRdv')
     .addSeparator()
-    .addItem('✅ Céduler le RDV choisi', 'cedulerRdvChoisi')
-    .addItem('➕ Ajouter le RDV coché à la journée (onglet Route)', 'ajouterRdvAJournee')
+    .addItem('🔁 Tout synchroniser', 'synchroniserTout')
     .addToUi();
 }
 
-/**
- * Enchaîne les trois étapes qu'un clic sur le menu déclenche ensemble :
- * charger la route actuelle, calculer les routes calculées, puis
- * construire le calendrier visuel. Chaque étape ne se lance que si la
- * précédente a réellement réussi, pour ne jamais construire quelque
- * chose par-dessus des données qui n'existent pas. Une boîte de dialogue
- * confirme la fin, pour que ma mère sache que tout est prêt à consulter.
- */
 function chargerEtOptimiser() {
   var ss = SpreadsheetApp.getActive();
 
@@ -69,16 +58,6 @@ function chargerEtOptimiser() {
   SpreadsheetApp.getUi().alert('Opération terminée', message, SpreadsheetApp.getUi().ButtonSet.OK);
 }
 
-/**
- * Copie la route sélectionnée dans le calendar. Voir export.gs pour
- * l'implémentation complète (validations, écran de confirmation,
- * écriture).
- *
- * "Mettre à jour la file À céduler" est dans file_attente.gs : il lit
- * les calendriers d'attente et reconstruit les onglets À céduler et
- * File par secteur, sans rien modifier au calendrier.
- */
-
 // ---------------------------------------------------------------------------
 // CASES À COCHER, COMPORTEMENT "BOUTON RADIO"
 // ---------------------------------------------------------------------------
@@ -88,33 +67,12 @@ function onEdit(e) {
   gererCasesCeduler_(e);
 }
 
-/**
- * Applique le comportement "bouton radio" aux cases de sélection de route.
- * Ignore tout edit qui ne touche pas une case connue à la bonne ligne,
- * ainsi que les edits sur plusieurs lignes (collage, remplissage) pour
- * rester simple et prévisible. La colonne "Actuel" (selectionnable: false
- * dans CASES_ROUTE) n'a plus de case à cocher depuis l'ajout de la ligne
- * "Route sélectionnée" ; un edit dessus, volontaire ou accidentel, est
- * donc ignoré comme s'il ne s'agissait pas d'une case de route connue.
- *
- * Chaque case vit dans une cellule fusionnée de 3 colonnes (G22:I22,
- * L22:N22, etc.). Un edit sur une telle cellule rapporte la colonne
- * d'ancrage du bloc (getColumn(), la première colonne), pas celle du
- * milieu utilisée ailleurs pour le calendrier, d'où l'usage de
- * colonneCheckbox ici plutôt que colonne. Pour la même raison, on ne
- * teste plus le nombre de colonnes de l'edit : pour une cellule
- * fusionnée, il reflète la largeur du bloc, pas 1, même pour un simple
- * clic sur la case.
- */
 function gererCheckboxRoute_(e) {
   var range = e.range;
   var feuille = range.getSheet();
 
   if (feuille.getName() !== SHEET_TABLEAU) return;
 
-  // La ligne des cases n'est pas fixe : on la retrouve par son libellé
-  // (config.gs). Fait seulement pour un edit dans le tableau de bord,
-  // pour ne rien coûter aux autres onglets.
   lireMiseEnPageTableau_(feuille);
   if (range.getRow() !== LIGNE_CHECKBOX) return;
   if (range.getNumRows() !== 1) return;
@@ -128,7 +86,7 @@ function gererCheckboxRoute_(e) {
       break;
     }
   }
-  if (!caseEditee) return; // l'edit ne touche pas une case de route sélectionnable
+  if (!caseEditee) return;
 
   var valeur = range.getValue();
 
@@ -153,15 +111,6 @@ function gererCheckboxRoute_(e) {
   }
 }
 
-/**
- * Retourne l'entrée de CASES_ROUTE dont la case est cochée, ou null si
- * aucune case n'est cochée. Source unique de vérité pour tout code qui a
- * besoin de savoir quelle route est actuellement sélectionnée. Les
- * routes non selectionnables (Actuel) sont ignorées, elles n'ont pas de
- * case à consulter. La lecture se fait à la colonne d'ancrage
- * (colonneCheckbox), là où la cellule fusionnée garde réellement sa
- * valeur.
- */
 function routeSelectionnee_(feuille) {
   lireMiseEnPageTableau_(feuille);
   for (var i = 0; i < CASES_ROUTE.length; i++) {
@@ -172,17 +121,6 @@ function routeSelectionnee_(feuille) {
   return null;
 }
 
-/**
- * Retourne TOUTES les entrées de CASES_ROUTE dont la case est cochée
- * (tableau vide si aucune). Contrairement à routeSelectionnee_(), qui
- * s'arrête à la première trouvée, celle-ci sert à export.gs pour
- * détecter le cas anormal où plus d'une case serait cochée à la fois
- * (collage, bogue, edit manuel direct dans la cellule) avant de mettre
- * à jour un vrai calendrier : le comportement "bouton radio" de
- * gererCheckboxRoute_ le garantit dans l'usage normal, mais une
- * opération irréversible mérite sa propre vérification plutôt que de
- * faire confiance à l'interface seule.
- */
 function routesCochees_(feuille) {
   lireMiseEnPageTableau_(feuille);
   var resultat = [];
@@ -194,15 +132,6 @@ function routesCochees_(feuille) {
   return resultat;
 }
 
-/**
- * Coche la case de la route nommée nomRoute et décoche toutes les
- * autres. Utilisée pour une présélection faite par le script lui-même
- * (par exemple la route la plus courte, une fois les routes
- * calculés dans optimize.gs), plutôt que par un clic humain : setValue()
- * ne déclenche pas onEdit, donc le comportement "bouton radio" de
- * gererCheckboxRoute_ ne s'applique pas ici, il faut le reproduire à la
- * main.
- */
 function selectionnerRoute_(feuille, nomRoute) {
   lireMiseEnPageTableau_(feuille);
   for (var i = 0; i < CASES_ROUTE.length; i++) {
@@ -217,5 +146,5 @@ function selectionnerRoute_(feuille, nomRoute) {
 }
 
 function colonneVersIndex_(lettre) {
-  return lettre.toUpperCase().charCodeAt(0) - 64; // A=1, B=2, etc.
+  return lettre.toUpperCase().charCodeAt(0) - 64;
 }

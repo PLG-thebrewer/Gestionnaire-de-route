@@ -1,80 +1,36 @@
 /**
- * CÉDULER
+ * CÉDULER — SYNCHRONISATION & AGENDAS DES TECHNICIENS
  *
- * Prépare ce dont l'onglet "TBD - Céduler" a besoin pour proposer des
- * dates : un portrait, jour par jour, de l'agenda de chaque technicien
- * pour les prochaines semaines.
- *
- * Pour chaque journée de travail et chaque technicien, l'onglet
- * "Journées techs" dit si la journée est en congé, libre ou déjà
- * entamée, dans quelle zone il se trouve, combien de temps de job y est
- * déjà cédulé, combien de route cela représente environ, et combien de
- * temps il reste avant la fin de journée visée. L'onglet "TBD - Céduler"
- * lit ce tableau par formules, sans relancer de script.
- *
- * Le temps de route est une estimation, pas un calcul de route : l'aller
- * et le retour entre la maison du technicien et le secteur le plus loin
- * de sa journée, plus quelques minutes entre chaque client. Les trajets
- * maison-secteur sont demandés à Maps une seule fois, puis gardés dans
- * l'onglet "Trajets secteurs".
- *
- * La deuxième moitié du fichier cédule un rendez-vous : elle réécrit sa
- * fiche sous une forme uniforme, puis le déplace dans l'agenda du
- * technicien, à la date choisie dans l'onglet. C'est la SEULE fonction du
- * classeur, avec la copie d'une route, qui modifie un calendrier, et elle
- * demande toujours une confirmation avant d'agir.
- *
- * Le déplacement passe par le service avancé "Google Calendar API", qui
- * doit être activé dans l'éditeur : lui seul déplace un événement d'un
- * calendrier à l'autre en gardant ses pièces jointes.
- *
- * Dépend de normaliser_, lireTable_, champ_, calculerTrajet_,
- * genreEvenementSpecial_, alerte (import.gs), de lireCorrespondances_,
- * decouperTitreFile_, secteurDepuisAdresse_, cleFile_ (file_attente.gs)
- * et des constantes de config.gs.
+ * 1. Synchronisation unifiée (synchroniserTout) et point de contrôle
+ *    matinal automatique (validationMatinale8h).
+ * 2. Mise à jour ciblée en temps réel (actualiserApresModification_) :
+ *    actualise uniquement la ligne modifiée dans "À céduler" et la
+ *    journée touchée dans "Journées techs".
+ * 3. Calcul complet de l'onglet "Journées techs" et des trajets secteurs.
  */
 
 // ---------------------------------------------------------------------------
-// RÉGLAGES
+// RÉGLAGES PARTAGÉS
 // ---------------------------------------------------------------------------
 
 var SHEET_JOURNEES         = 'Journées techs';
 var SHEET_TRAJETS_SECTEURS = 'Trajets secteurs';
 var SHEET_TBD_CEDULER      = 'TBD - Céduler';
 
-// Plages nommées de l'onglet TBD - Céduler. Le script les retrouve par
-// leur nom : on peut donc déplacer ou reformater l'onglet sans le briser.
-var PLAGE_CEDULER_CHOIX = 'CedulerChoix';   // le rendez-vous choisi
-var PLAGE_CEDULER_DUREE = 'CedulerDuree';   // sa durée, en minutes
-var PLAGE_CEDULER_CASES = 'CedulerCases';   // les cases "Choisir" des dates
-var PLAGE_CEDULER_CLES  = 'CedulerCles';    // la clé "date|technicien" de chaque date
-var PLAGE_CEDULER_FICHE = 'CedulerFiche';   // Champ, Détecté, (vide), À inscrire
+var PLAGE_CEDULER_CHOIX           = 'CedulerChoix';
+var PLAGE_CEDULER_DUREE           = 'CedulerDuree';
+var PLAGE_CEDULER_DEPUIS          = 'CedulerDepuis';
+var PLAGE_CEDULER_FICHE           = 'CedulerFiche';
+var PLAGE_CEDULER_DATES           = 'CedulerDates';
+var PLAGE_CEDULER_CASES_MARC      = 'CedulerCasesMarc';
+var PLAGE_CEDULER_CASES_CHRISTIAN = 'CedulerCasesChristian';
 
-// Plages nommées de l'onglet des routes : les rendez-vous qu'on peut
-// ajouter à la journée affichée.
-var PLAGE_ROUTE_AJOUT_CASES = 'RouteAjoutCases';   // les cases à cocher
-var PLAGE_ROUTE_AJOUT_CLES  = 'RouteAjoutCles';    // le libellé "Choix" de chaque ligne
+var PLAGE_ROUTE_AJOUT_CASES = 'RouteAjoutCases';
+var PLAGE_ROUTE_AJOUT_CLES  = 'RouteAjoutCles';
 
 var DUREE_RDV_DEFAUT = 60;
-
-// Étiquettes de la colonne Champ de la fiche à inscrire.
-var CHAMP_FICHE_CLIENT     = 'Nom du client';
-var CHAMP_FICHE_SECTEUR    = 'Secteur';
-var CHAMP_FICHE_REFERENT   = 'Référent';
-var CHAMP_FICHE_BON        = 'No de bon';
-var CHAMP_FICHE_TELEPHONES = 'Téléphones';
-var CHAMP_FICHE_TYPE       = 'Type';
-var CHAMP_FICHE_TAGS       = 'Tags';
-var CHAMP_FICHE_TRAVAIL    = 'Travail à faire';
-var CHAMP_FICHE_ADRESSE    = 'Adresse';
-var CHAMP_FICHE_NOTES      = 'Notes pour le technicien';
-
-// Dans une description uniformisée, tout ce qui suit cette ligne est
-// l'ancienne description, gardée telle quelle.
 var MARQUEUR_NOTES_ORIGINE = "Notes d'origine :";
 
-// Étiquettes cherchées dans la colonne A de Paramètres. Si une étiquette
-// manque, la valeur par défaut qui suit est utilisée.
 var ETIQUETTE_PARAM_HORIZON       = 'Horizon de cédule (semaines)';
 var ETIQUETTE_PARAM_LIMITE_CEDULE = 'Fin de journée max pour céduler';
 var ETIQUETTE_PARAM_JOURS_TRAVAIL = 'Jours de travail';
@@ -83,15 +39,9 @@ var HORIZON_SEMAINES_DEFAUT = 4;
 var LIMITE_CEDULE_DEFAUT    = '18:00';
 var JOURS_TRAVAIL_DEFAUT    = 'lundi, mardi, mercredi, jeudi';
 
-// Temps compté entre deux clients d'une même journée, en minutes.
 var MINUTES_ENTRE_CLIENTS = 15;
-
-// Sous ce temps libre, une journée est affichée "plein".
-var MINUTES_LIBRES_MIN = 60;
-
-// Un événement dont le titre (sans accents ni casse) commence ainsi met
-// toute la journée du technicien en congé.
-var PREFIXE_TITRE_CONGE = 'conge';
+var MINUTES_LIBRES_MIN    = 60;
+var PREFIXE_TITRE_CONGE   = 'conge';
 
 var ETAT_CONGE   = 'Congé';
 var ETAT_LIBRE   = 'Libre';
@@ -99,26 +49,315 @@ var ETAT_TRAVAIL = 'Travail';
 
 var ENTETES_JOURNEES = [
   'Clé', 'Date', 'Jour', 'Technicien', 'État', 'Zone du jour', 'Secteurs', 'Nb RDV',
-  'Min de job', 'Min de route', 'Min libres', 'Affichage', 'Dans (jours)', 'Min de journée', 'Mis à jour'
+  'Min de job', 'Min de route', 'Min libres', 'Affichage', 'Dans (jours)', 'Min de journée',
+  'Mis à jour', 'A #PREMIER', 'A #DERNIER'
 ];
 var ENTETES_TRAJETS = ['Clé', 'Technicien', 'Secteur', 'Minutes (aller)'];
+
+var REQUETES_MAPS_SECTEUR = {
+  "L'Ascension": "L'Ascension-de-Notre-Seigneur, QC, Canada",
+  "Saint-Bruno": "Saint-Bruno, Lac-Saint-Jean, QC, Canada",
+  "Sainte-Monique": "Sainte-Monique, Lac-Saint-Jean, QC, Canada"
+};
 
 var NOMS_JOURS = ['dimanche', 'lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi'];
 var JOURS_COURTS = ['dim.', 'lun.', 'mar.', 'mer.', 'jeu.', 'ven.', 'sam.'];
 var MOIS_COURTS = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.'];
 
 // ---------------------------------------------------------------------------
-// POINT D'ENTRÉE
+// SYNCHRONISATION UNIFIÉE & POINT DE CONTRÔLE DU MATIN (8 H)
+// ---------------------------------------------------------------------------
+
+function synchroniserTout(silencieux) {
+  var ss = SpreadsheetApp.getActive();
+  var debutMs = new Date().getTime();
+
+  ss.toast('Étape 1/2 : Lecture de la file d\'attente…', 'Synchronisation', 25);
+  mettreAJourFileAttente(true);
+
+  ss.toast('Étape 2/2 : Mise à jour des agendas des techniciens…', 'Synchronisation', 25);
+  var resumeAgendas = mettreAJourAgendaTechs(true);
+
+  var secondes = Math.max(1, Math.round((new Date().getTime() - debutMs) / 1000));
+  if (silencieux === true) { return resumeAgendas; }
+
+  var message = 'La file À céduler et les agendas des techniciens ont été synchronisés en ' + secondes + ' s.';
+  if (resumeAgendas && resumeAgendas.introuvables && resumeAgendas.introuvables.length) {
+    message += '\n\nCalendrier(s) introuvable(s) : ' + resumeAgendas.introuvables.join(', ') + '.';
+  }
+  if (resumeAgendas && resumeAgendas.echecsTrajets) {
+    message += '\n\n' + resumeAgendas.echecsTrajets + ' trajet(s) maison-secteur non calculé(s) par Maps.';
+  }
+  SpreadsheetApp.getUi().alert('Synchronisation terminée', message, SpreadsheetApp.getUi().ButtonSet.OK);
+  return resumeAgendas;
+}
+
+function validationMatinale8h() {
+  var ss = SpreadsheetApp.getActive();
+  var tz = ss.getSpreadsheetTimeZone();
+  var avant = prendreEmpreinteEtat_(ss);
+
+  synchroniserTout(true);
+
+  var apres = prendreEmpreinteEtat_(ss);
+  var ecarts = [];
+
+  if (avant.prets !== apres.prets) {
+    ecarts.push('Prêts en file : ' + avant.prets + ' -> ' + apres.prets);
+  }
+  if (avant.cedules !== apres.cedules) {
+    ecarts.push('Cédulés : ' + avant.cedules + ' -> ' + apres.cedules);
+  }
+  for (var cle in apres.journees) {
+    if (avant.journees[cle] !== apres.journees[cle]) {
+      ecarts.push(cle.replace('|', ' ') + ' (' + (avant.journees[cle] || 'nouveau') + ' -> ' + apres.journees[cle] + ')');
+    }
+  }
+
+  var detail = ecarts.length
+    ? ecarts.length + ' écart(s) rattrapé(s) : ' + ecarts.slice(0, 6).join(' ; ')
+    : 'Contrôle OK — aucun écart détecté avec Google Agenda';
+
+  journaliserControleMatinal_(ss, tz, detail);
+}
+
+function installerDeclencheurMatinal() {
+  var ui = SpreadsheetApp.getUi();
+  var triggers = ScriptApp.getProjectTriggers();
+  for (var i = 0; i < triggers.length; i++) {
+    if (triggers[i].getHandlerFunction() === 'validationMatinale8h') {
+      ScriptApp.deleteTrigger(triggers[i]);
+    }
+  }
+
+  ScriptApp.newTrigger('validationMatinale8h')
+    .timeBased()
+    .everyDays(1)
+    .atHour(7)
+    .create();
+
+  ui.alert(
+    'Validation automatique activée',
+    'Le contrôle et la synchronisation automatique tourneront chaque matin entre 7 h 00 et 8 h 00.\n\n' +
+    'Le résultat de chaque passage est consigné dans l\'onglet "Journal" (Action : Contrôle 8h).',
+    ui.ButtonSet.OK
+  );
+}
+
+function prendreEmpreinteEtat_(ss) {
+  var etat = { prets: 0, cedules: 0, journees: {} };
+  var shFile = ss.getSheetByName(SHEET_FILE);
+  if (shFile && shFile.getLastRow() > 1) {
+    var vals = shFile.getDataRange().getDisplayValues();
+    var cStatut = vals[0].indexOf('Statut');
+    var cPret   = vals[0].indexOf('Prêt');
+    for (var r = 1; r < vals.length; r++) {
+      if (cPret !== -1 && vals[r][cPret] === 'OUI') { etat.prets++; }
+      if (cStatut !== -1 && vals[r][cStatut] === 'Cédulé') { etat.cedules++; }
+    }
+  }
+
+  var shJours = ss.getSheetByName(SHEET_JOURNEES);
+  if (shJours && shJours.getLastRow() > 1) {
+    var jVals = shJours.getDataRange().getDisplayValues();
+    var cCle = jVals[0].indexOf('Clé');
+    var cAff = jVals[0].indexOf('Affichage');
+    if (cCle !== -1 && cAff !== -1) {
+      for (var j = 1; j < jVals.length; j++) {
+        if (jVals[j][cCle]) { etat.journees[jVals[j][cCle]] = jVals[j][cAff]; }
+      }
+    }
+  }
+  return etat;
+}
+
+function journaliserControleMatinal_(ss, tz, detail) {
+  var shJournal = ss.getSheetByName('Journal');
+  if (!shJournal) { return; }
+  var maintenant = new Date();
+  var nbCols = Math.max(12, shJournal.getLastColumn());
+  var ligne = new Array(nbCols);
+  for (var i = 0; i < nbCols; i++) { ligne[i] = ''; }
+  ligne[0]  = Utilities.formatDate(maintenant, tz, 'yyyy-MM-dd HH:mm:ss');
+  ligne[1]  = 'Contrôle 8h';
+  ligne[2]  = 'Tous';
+  ligne[3]  = Utilities.formatDate(maintenant, tz, 'yyyy-MM-dd');
+  ligne[11] = detail;
+  shJournal.appendRow(ligne);
+}
+
+// ---------------------------------------------------------------------------
+// MISE À JOUR CIBLÉE APRÈS UNE ACTION DANS LE CLASSEUR (~1-2 s)
+// ---------------------------------------------------------------------------
+
+function actualiserApresModification_(ss, opts) {
+  var tz = ss.getSpreadsheetTimeZone();
+  var maintenant = new Date();
+  var horodatage = Utilities.formatDate(maintenant, tz, 'yyyy-MM-dd HH:mm');
+
+  if (opts && opts.idEvenement) {
+    actualiserLigneFile_(ss, opts, horodatage);
+  }
+  if (opts && opts.technicien && opts.dateCle) {
+    actualiserJourneeTech_(ss, opts.technicien, opts.dateCle, horodatage);
+  }
+}
+
+function actualiserLigneFile_(ss, opts, horodatage) {
+  var feuille = ss.getSheetByName(SHEET_FILE);
+  if (!feuille || feuille.getLastRow() < 2) { return; }
+
+  var range = feuille.getDataRange();
+  var valeurs = range.getValues();
+  var entetes = valeurs[0].map(function (h) { return String(h || '').trim(); });
+
+  function idx(nom) { return entetes.indexOf(nom); }
+  var cId      = idx('ID événement');
+  var cClient  = idx('Client');
+  var cSecteur = idx('Secteur');
+  var cBon     = idx('No de bon');
+  var cTech    = idx('Technicien');
+  var cNote    = idx('Note');
+  var cTitre   = idx('Titre au calendrier');
+  var cStatut  = idx('Statut');
+  var cPret    = idx('Prêt');
+  var cNb      = idx('Nb RDV client');
+  var cChoix   = idx('Choix');
+  var cCal     = idx('Calendrier');
+  var cMaj     = idx('Mis à jour');
+  var cDateRdv = idx('Date du RDV');
+  if (cId === -1) { return; }
+
+  var clientCible = '';
+  for (var r = 1; r < valeurs.length; r++) {
+    if (String(valeurs[r][cId]).trim() !== opts.idEvenement) { continue; }
+    clientCible = (cClient !== -1) ? String(valeurs[r][cClient]).trim() : '';
+
+    if (opts.action === 'cedule') {
+      if (cTech !== -1)    { valeurs[r][cTech] = opts.technicien || ''; }
+      if (cTitre !== -1 && opts.titre) { valeurs[r][cTitre] = opts.titre; }
+      if (cStatut !== -1)  { valeurs[r][cStatut] = (typeof STATUT_CEDULE !== 'undefined') ? STATUT_CEDULE : 'Cédulé'; }
+      if (cPret !== -1)    { valeurs[r][cPret] = 'NON'; }
+      if (cChoix !== -1)   { valeurs[r][cChoix] = ''; }
+      if (cCal !== -1 && opts.calendrierDest) { valeurs[r][cCal] = opts.calendrierDest; }
+      if (cDateRdv !== -1 && opts.dateHeureRdv) { valeurs[r][cDateRdv] = opts.dateHeureRdv; }
+      if (cMaj !== -1)     { valeurs[r][cMaj] = horodatage; }
+    } else if (opts.action === 'retour_file') {
+      var estAnnul = /annul/i.test(opts.raison || '');
+      if (cTech !== -1)    { valeurs[r][cTech] = ''; }
+      if (cNote !== -1 && opts.noteAjoutee) {
+        var anc = String(valeurs[r][cNote] || '').trim();
+        valeurs[r][cNote] = anc ? (opts.noteAjoutee + ' / ' + anc) : opts.noteAjoutee;
+      }
+      if (cStatut !== -1)  { valeurs[r][cStatut] = estAnnul ? 'Annulation, à suivre' : 'Reporté, à suivre'; }
+      if (cPret !== -1)    { valeurs[r][cPret] = 'OUI'; }
+      if (cChoix !== -1) {
+        var sec = (cSecteur !== -1) ? String(valeurs[r][cSecteur]).trim() : '';
+        var bon = (cBon !== -1) ? String(valeurs[r][cBon]).trim() : '';
+        valeurs[r][cChoix] = [clientCible, sec, bon].filter(Boolean).join(' · ');
+      }
+      if (cCal !== -1 && opts.calendrierDest) { valeurs[r][cCal] = opts.calendrierDest; }
+      if (cDateRdv !== -1) { valeurs[r][cDateRdv] = ''; }
+      if (cMaj !== -1)     { valeurs[r][cMaj] = horodatage; }
+    }
+    break;
+  }
+
+  if (clientCible && cClient !== -1 && cNb !== -1 && cStatut !== -1) {
+    var statutCed = (typeof STATUT_CEDULE !== 'undefined') ? STATUT_CEDULE : 'Cédulé';
+    var enAttente = 0;
+    for (var i = 1; i < valeurs.length; i++) {
+      if (String(valeurs[i][cClient]).trim() === clientCible && String(valeurs[i][cStatut]).trim() !== statutCed) {
+        enAttente++;
+      }
+    }
+    for (var j = 1; j < valeurs.length; j++) {
+      if (String(valeurs[j][cClient]).trim() === clientCible) {
+        valeurs[j][cNb] = (String(valeurs[j][cStatut]).trim() === statutCed) ? 1 : Math.max(1, enAttente);
+      }
+    }
+  }
+
+  range.setValues(valeurs);
+}
+
+function actualiserJourneeTech_(ss, nomTech, dateCle, horodatage) {
+  var feuille = ss.getSheetByName(SHEET_JOURNEES);
+  var shParams = ss.getSheetByName(SHEET_PARAMS);
+  if (!feuille || !shParams || feuille.getLastRow() < 2) { return; }
+
+  var correspondances = lireCorrespondances_(ss);
+  if (!correspondances) { return; }
+
+  var cal = calendrierDuTechnicien_(ss, nomTech);
+  if (!cal) { return; }
+
+  var tz = ss.getSpreadsheetTimeZone();
+  var reglages = lireReglagesCedule_(shParams);
+
+  var trajetsTech = {};
+  var shTrajets = ss.getSheetByName(SHEET_TRAJETS_SECTEURS);
+  if (shTrajets && shTrajets.getLastRow() > 1) {
+    var tVals = shTrajets.getRange(2, 1, shTrajets.getLastRow() - 1, ENTETES_TRAJETS.length).getValues();
+    for (var t = 0; t < tVals.length; t++) {
+      if (String(tVals[t][1]).trim() === nomTech) {
+        trajetsTech[String(tVals[t][2]).trim()] = Number(tVals[t][3]);
+      }
+    }
+  }
+
+  var p = dateCle.split('-');
+  var debutJour = new Date(Number(p[0]), Number(p[1]) - 1, Number(p[2]), 0, 0, 0);
+  var finJour   = new Date(Number(p[0]), Number(p[1]) - 1, Number(p[2]) + 1, 0, 0, 0);
+  var maintenant = new Date();
+  var aujourdhui = new Date(maintenant.getFullYear(), maintenant.getMonth(), maintenant.getDate());
+  var rang = Math.round((debutJour.getTime() - aujourdhui.getTime()) / 86400000);
+
+  var jourObj = {
+    cle: dateCle,
+    libelle: JOURS_COURTS[debutJour.getDay()] + ' ' + debutJour.getDate() + ' ' + MOIS_COURTS[debutJour.getMonth()],
+    numero: debutJour.getDay(),
+    rang: rang
+  };
+
+  var evenements = lireEvenementsAgenda_(cal, debutJour, finJour, tz).filter(function (e) {
+    return e.cle === dateCle;
+  });
+  var parJour = classerParJour_(evenements, correspondances);
+  var resume = resumerJournee_(jourObj, nomTech, parJour[dateCle] || [], trajetsTech, reglages);
+  if (!resume) { return; }
+
+  var cleCible = dateCle + '|' + nomTech;
+  var nbCols = ENTETES_JOURNEES.length;
+  var cles = feuille.getRange(2, 1, feuille.getLastRow() - 1, 1).getDisplayValues();
+  for (var r = 0; r < cles.length; r++) {
+    if (String(cles[r][0]).trim() === cleCible) {
+      var ligneIdx = r + 2;
+      var majCell = (ligneIdx === 2) ? horodatage : feuille.getRange(ligneIdx, 15).getDisplayValue();
+      feuille.getRange(ligneIdx, 1, 1, nbCols).setValues([[
+        resume.cle, resume.date, resume.jour, resume.technicien, resume.etat, resume.zone,
+        resume.secteurs, resume.nbRdv, resume.minJob, resume.minRoute, resume.minLibres,
+        resume.affichage, resume.dansJours, resume.minJournee, majCell,
+        resume.aPremier, resume.aDernier
+      ]]);
+      break;
+    }
+  }
+  feuille.getRange(2, 15).setValue(horodatage);
+}
+
+// ---------------------------------------------------------------------------
+// LECTURE COMPLÈTE DES AGENDAS DES TECHNICIENS
 // ---------------------------------------------------------------------------
 
 function mettreAJourAgendaTechs(silencieux) {
   var ss = SpreadsheetApp.getActive();
   var tz = ss.getSpreadsheetTimeZone();
   var shParams = ss.getSheetByName(SHEET_PARAMS);
-  if (!shParams) { alerte('Onglet "' + SHEET_PARAMS + '" introuvable.'); return; }
+  if (!shParams) { alerte('Onglet "' + SHEET_PARAMS + '" introuvable.'); return null; }
 
   var correspondances = lireCorrespondances_(ss);
-  if (!correspondances) { return; }   // l'alerte a déjà été affichée
+  if (!correspondances) { return null; }
 
   var reglages = lireReglagesCedule_(shParams);
   var techniciens = lireTable_(shParams, COL_TECH_NOM);
@@ -160,7 +399,6 @@ function mettreAJourAgendaTechs(silencieux) {
     }
   }
 
-  // Par date, puis par technicien dans l'ordre de Paramètres.
   lignes.sort(function (x, y) {
     if (x.date !== y.date) { return x.date < y.date ? -1 : 1; }
     return x.rangTech - y.rangTech;
@@ -170,6 +408,9 @@ function mettreAJourAgendaTechs(silencieux) {
   ecrireJournees_(ss, lignes, tz, maintenant);
   if (actif) { ss.setActiveSheet(actif); }
 
+  var info = { introuvables: introuvables, echecsTrajets: trajets.echecs || 0 };
+  if (silencieux === true) { return info; }
+
   var message = 'Agendas lus pour les ' + reglages.horizonSemaines + ' prochaines semaines.';
   if (introuvables.length) {
     message += '\n\nCalendrier(s) introuvable(s) avec ce compte : ' + introuvables.join(', ') + '.';
@@ -178,20 +419,10 @@ function mettreAJourAgendaTechs(silencieux) {
     message += '\n\n' + trajets.echecs + ' trajet(s) maison-secteur que Maps n\'a pas pu calculer. ' +
                'Ils seront réessayés à la prochaine mise à jour.';
   }
-  if (silencieux === true) { return; }
   SpreadsheetApp.getUi().alert('Agendas mis à jour', message, SpreadsheetApp.getUi().ButtonSet.OK);
+  return info;
 }
 
-// ---------------------------------------------------------------------------
-// LECTURE (Paramètres, calendriers, trajets)
-// ---------------------------------------------------------------------------
-
-/**
- * Réglages de la cédule, lus dans Paramètres par leur étiquette :
- * { horizonSemaines, minutesJournee, joursTravail }. minutesJournee est
- * le temps entre le début de journée et la fin de journée visée, moins
- * la pause du dîner.
- */
 function lireReglagesCedule_(shParams) {
   var horizon = lireValeurParEtiquette_(shParams, 1, ETIQUETTE_PARAM_HORIZON);
   var limite  = lireValeurParEtiquette_(shParams, 1, ETIQUETTE_PARAM_LIMITE_CEDULE);
@@ -200,8 +431,6 @@ function lireReglagesCedule_(shParams) {
 
   var minutesDebut  = minutesDeLHeure_(debut, minutesDeLHeure_(HEURE_DEPART_DEFAUT, 450));
   var minutesLimite = minutesDeLHeure_(limite, minutesDeLHeure_(LIMITE_CEDULE_DEFAUT, 1080));
-
-  // Le dîner n'est pas du temps disponible pour un client.
   var pause = Math.max(0, minutesOption_(lireValeurParEtiquette_(shParams, 1, ETIQUETTE_PARAM_PAUSE_DUREE), PAUSE_MINUTES));
 
   return {
@@ -211,11 +440,6 @@ function lireReglagesCedule_(shParams) {
   };
 }
 
-/**
- * Événements d'un calendrier ramenés à des objets simples, un par
- * journée touchée (un congé de trois jours donne trois entrées) :
- * { cle, titre, lieu, minutes, special }.
- */
 function lireEvenementsAgenda_(cal, debut, fin, tz) {
   var events = cal.getEvents(debut, fin);
   var sortie = [];
@@ -226,23 +450,31 @@ function lireEvenementsAgenda_(cal, debut, fin, tz) {
     var arrivee = ev.getEndTime();
     var journeeEntiere = ev.isAllDayEvent();
     var minutes = journeeEntiere ? 0 : Math.max(0, Math.round((arrivee.getTime() - depart.getTime()) / 60000));
+    var titre = ev.getTitle() || '';
+    var desc = ev.getDescription() || '';
+    var special = journeeEntiere || !!genreEvenementSpecial_(ev);
 
     var base = {
-      titre: ev.getTitle() || '',
+      titre: titre,
       lieu: ev.getLocation() || '',
       minutes: minutes,
-      special: journeeEntiere || !!genreEvenementSpecial_(ev)
+      special: special,
+      premier: !special && evenementPorteTagOrdre_(titre, desc, 'premier'),
+      dernier: !special && evenementPorteTagOrdre_(titre, desc, 'dernier')
     };
 
-    // Dernier instant couvert : une journée entière finit à minuit le
-    // lendemain, ce qui ne doit pas déborder sur ce lendemain.
     var dernier = new Date(Math.max(depart.getTime(), arrivee.getTime() - 60000));
     var jour = new Date(depart.getFullYear(), depart.getMonth(), depart.getDate());
     var garde = 0;
     while (jour.getTime() <= dernier.getTime() && garde < 60) {
       sortie.push({
         cle: Utilities.formatDate(jour, tz, 'yyyy-MM-dd'),
-        titre: base.titre, lieu: base.lieu, minutes: base.minutes, special: base.special
+        titre: base.titre,
+        lieu: base.lieu,
+        minutes: base.minutes,
+        special: base.special,
+        premier: base.premier,
+        dernier: base.dernier
       });
       jour = new Date(jour.getFullYear(), jour.getMonth(), jour.getDate() + 1);
       garde++;
@@ -251,14 +483,19 @@ function lireEvenementsAgenda_(cal, debut, fin, tz) {
   return sortie;
 }
 
-/**
- * Lit l'onglet Trajets secteurs et le complète : pour chaque technicien
- * et chaque secteur de Correspondances, le temps d'aller entre sa maison
- * et le secteur. Seuls les trajets absents sont demandés à Maps.
- *
- * Retourne { nomTechnicien : { secteur : minutes } }, plus .echecs, le
- * nombre de trajets que Maps n'a pas pu calculer.
- */
+function evenementPorteTagOrdre_(titre, description, tag) {
+  if (typeof porteLeTag_ === 'function') {
+    return porteLeTag_(titre, description, tag);
+  }
+  var texte = normaliser_(String(titre || '') + ' ' +
+    String(description || '').replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, ' '));
+  return new RegExp('(#' + tag + '\\b|\\[' + tag + '\\])').test(texte);
+}
+
+function destinationMapsSecteur_(secteur) {
+  return REQUETES_MAPS_SECTEUR[secteur] || (secteur + ', Saguenay-Lac-Saint-Jean, QC, Canada');
+}
+
 function completerTrajetsSecteurs_(ss, agendas, correspondances) {
   var feuille = ss.getSheetByName(SHEET_TRAJETS_SECTEURS);
   if (!feuille) {
@@ -293,7 +530,7 @@ function completerTrajetsSecteurs_(ss, agendas, correspondances) {
     for (var s = 0; s < secteurs.length; s++) {
       if (trajets[nom][secteurs[s]] !== undefined) { continue; }
 
-      var resultat = calculerTrajet_(agendas[a].maison, secteurs[s] + ', QC, Canada');
+      var resultat = calculerTrajet_(agendas[a].maison, destinationMapsSecteur_(secteurs[s]));
       if (!resultat || resultat.erreur || !(resultat.min >= 0)) { echecs++; continue; }
 
       trajets[nom][secteurs[s]] = resultat.min;
@@ -308,10 +545,6 @@ function completerTrajetsSecteurs_(ss, agendas, correspondances) {
   trajets.echecs = echecs;
   return trajets;
 }
-
-// ---------------------------------------------------------------------------
-// ÉCRITURE
-// ---------------------------------------------------------------------------
 
 function ecrireJournees_(ss, lignes, tz, maintenant) {
   var nbCols = ENTETES_JOURNEES.length;
@@ -337,12 +570,11 @@ function ecrireJournees_(ss, lignes, tz, maintenant) {
     valeurs.push([
       L.cle, L.date, L.jour, L.technicien, L.etat, L.zone, L.secteurs, L.nbRdv,
       L.minJob, L.minRoute, L.minLibres, L.affichage, L.dansJours, L.minJournee,
-      (i === 0) ? horodatage : ''
+      (i === 0) ? horodatage : '',
+      L.aPremier, L.aDernier
     ]);
   }
 
-  // Les dates restent du texte ("2026-12-15") : les formules de l'onglet
-  // Céduler les comparent telles quelles, sans conversion.
   var plage = feuille.getRange(2, 1, lignes.length, nbCols);
   plage.setNumberFormat('@');
   feuille.getRange(2, 8, lignes.length, 4).setNumberFormat('0');
@@ -350,14 +582,6 @@ function ecrireJournees_(ss, lignes, tz, maintenant) {
   plage.setValues(valeurs);
 }
 
-// ---------------------------------------------------------------------------
-// ANALYSE (aucun appel à Google à partir d'ici)
-// ---------------------------------------------------------------------------
-
-/**
- * Heure du jour en minutes depuis minuit, à partir d'une cellule d'heure
- * (Date) ou d'un texte "HH:MM". Retourne defaut si rien n'est lisible.
- */
 function minutesDeLHeure_(valeur, defaut) {
   if (valeur instanceof Date && !isNaN(valeur.getTime())) {
     return valeur.getHours() * 60 + valeur.getMinutes();
@@ -367,10 +591,6 @@ function minutesDeLHeure_(valeur, defaut) {
   return Number(m[1]) * 60 + Number(m[2] || 0);
 }
 
-/**
- * "lundi, mardi, jeudi" devient la liste des numéros de jour (0 pour
- * dimanche) où les techniciens travaillent.
- */
 function joursTravailles_(texte) {
   var t = normaliser_(texte);
   var numeros = [];
@@ -380,10 +600,6 @@ function joursTravailles_(texte) {
   return numeros;
 }
 
-/**
- * Tous les jours de debut (inclus) à fin (exclu) :
- * { cle: '2026-12-15', libelle: 'mar. 15 déc.', numero: 2, rang: 9 }.
- */
 function joursDeLaPeriode_(debut, fin, tz) {
   var jours = [];
   var jour = new Date(debut.getFullYear(), debut.getMonth(), debut.getDate());
@@ -401,7 +617,6 @@ function joursDeLaPeriode_(debut, fin, tz) {
   return jours;
 }
 
-/** Secteurs distincts de Correspondances, sans le secteur générique. */
 function listeSecteurs_(correspondances) {
   var vus = {}, liste = [];
   for (var code in correspondances.secteurs) {
@@ -413,14 +628,6 @@ function listeSecteurs_(correspondances) {
   return liste;
 }
 
-/**
- * Classe les événements d'un technicien par journée :
- * { '2026-12-15' : [ { genre, secteur, zone, minutes } ] }.
- *
- * genre vaut 'conge' (titre qui commence par "congé"), 'rdv' (un client,
- * avec adresse ou "/" dans le titre) ou 'autre' (journée entière,
- * Entrepôt, Dîner, note personnelle), qui ne compte pas dans la charge.
- */
 function classerParJour_(evenements, correspondances) {
   var parJour = {};
   for (var i = 0; i < evenements.length; i++) {
@@ -430,9 +637,9 @@ function classerParJour_(evenements, correspondances) {
     var entree;
 
     if (normaliser_(titre).indexOf(PREFIXE_TITRE_CONGE) === 0) {
-      entree = { genre: 'conge', secteur: '', zone: '', minutes: 0 };
+      entree = { genre: 'conge', secteur: '', zone: '', minutes: 0, premier: false, dernier: false };
     } else if (ev.special || (!lieu && titre.indexOf('/') === -1)) {
-      entree = { genre: 'autre', secteur: '', zone: '', minutes: 0 };
+      entree = { genre: 'autre', secteur: '', zone: '', minutes: 0, premier: false, dernier: false };
     } else {
       var decoupe = decouperTitreFile_(titre, correspondances.secteurs);
       var parTitre = decoupe.code ? correspondances.secteurs[cleFile_(decoupe.code)] : null;
@@ -442,7 +649,9 @@ function classerParJour_(evenements, correspondances) {
         genre: 'rdv',
         secteur: trouve ? trouve.secteur : '',
         zone: trouve ? trouve.zone : '',
-        minutes: ev.minutes
+        minutes: ev.minutes,
+        premier: !!ev.premier,
+        dernier: !!ev.dernier
       };
     }
 
@@ -452,18 +661,11 @@ function classerParJour_(evenements, correspondances) {
   return parJour;
 }
 
-/**
- * Portrait d'une journée d'un technicien, ou null si ce n'est pas un
- * jour de travail et qu'aucun client n'y est cédulé.
- *
- * jour : un élément de joursDeLaPeriode_ ; entrees : la journée telle que
- * classée par classerParJour_ ; trajetsTech : { secteur : minutes d'aller
- * depuis la maison } ; reglages : voir lireReglagesCedule_.
- */
 function resumerJournee_(jour, nomTechnicien, entrees, trajetsTech, reglages) {
   var conge = false, nbRdv = 0, minJob = 0;
   var zones = {}, ordreZones = [], secteurs = [];
   var allerMax = 0, trajetInconnu = false;
+  var aPremier = false, aDernier = false;
 
   for (var i = 0; i < entrees.length; i++) {
     var e = entrees[i];
@@ -472,6 +674,9 @@ function resumerJournee_(jour, nomTechnicien, entrees, trajetsTech, reglages) {
 
     nbRdv++;
     minJob += e.minutes;
+    if (e.premier) { aPremier = true; }
+    if (e.dernier) { aDernier = true; }
+
     if (e.zone) {
       if (!zones[e.zone]) { zones[e.zone] = 0; ordreZones.push(e.zone); }
       zones[e.zone]++;
@@ -523,493 +728,67 @@ function resumerJournee_(jour, nomTechnicien, entrees, trajetsTech, reglages) {
     minLibres: minLibres,
     affichage: affichage,
     dansJours: jour.rang,
-    minJournee: reglages.minutesJournee
+    minJournee: reglages.minutesJournee,
+    aPremier: aPremier ? 'OUI' : 'NON',
+    aDernier: aDernier ? 'OUI' : 'NON'
   };
 }
 
-/** 135 devient "2 h 15". */
 function dureeLisible_(minutes) {
   var m = Math.max(0, Math.round(minutes));
   var reste = m % 60;
   return Math.floor(m / 60) + ' h ' + (reste < 10 ? '0' : '') + reste;
 }
 
-// ---------------------------------------------------------------------------
-// CÉDULER UN RENDEZ-VOUS (écrit dans les calendriers)
-// ---------------------------------------------------------------------------
-
 /**
- * Cédule le rendez-vous choisi dans l'onglet TBD - Céduler, à la date
- * cochée : réécrit son titre et sa description sous la forme uniforme,
- * le déplace dans l'agenda du technicien, lui donne une heure à la suite
- * des rendez-vous déjà placés ce jour-là, puis relit la file et les
- * agendas. Rien n'est modifié avant la confirmation.
- */
-function cedulerRdvChoisi() {
-  var ss = SpreadsheetApp.getActive();
-  var ui = SpreadsheetApp.getUi();
-  var tz = ss.getSpreadsheetTimeZone();
-
-  var plages = {
-    choix: ss.getRangeByName(PLAGE_CEDULER_CHOIX),
-    duree: ss.getRangeByName(PLAGE_CEDULER_DUREE),
-    cases: ss.getRangeByName(PLAGE_CEDULER_CASES),
-    cles:  ss.getRangeByName(PLAGE_CEDULER_CLES),
-    fiche: ss.getRangeByName(PLAGE_CEDULER_FICHE)
-  };
-  for (var nom in plages) {
-    if (!plages[nom]) { alerte('L\'onglet "' + SHEET_TBD_CEDULER + '" est incomplet : une plage nommée manque.'); return; }
-  }
-
-  // --- 1. Ce qui est choisi dans l'onglet ----------------------------------
-  var choix = String(plages.choix.getValue() || '').trim();
-  if (!choix) { alerte('Choisis d\'abord un client dans la liste.'); return; }
-
-  var cases = plages.cases.getValues();
-  var cles = plages.cles.getValues();
-  var cochees = [];
-  for (var i = 0; i < cases.length; i++) {
-    if (cases[i][0] === true && cles[i] && cles[i][0]) { cochees.push(String(cles[i][0])); }
-  }
-  if (cochees.length !== 1) { alerte('Coche une date, et une seule, dans les dates proposées.'); return; }
-
-  var morceaux = cochees[0].split('|');
-  var dateCle = morceaux[0];
-  var nomTech = morceaux[1];
-  var duree = Number(plages.duree.getValue());
-  if (!(duree >= 5)) { duree = DUREE_RDV_DEFAUT; }
-
-  // --- 2. Le rendez-vous dans la file ---------------------------------------
-  var rdv = trouverRdvFile_(ss, choix);
-  if (!rdv) {
-    alerte('Ce rendez-vous n\'est plus dans la file. Lance "Mettre à jour la file À céduler", puis recommence.');
-    return;
-  }
-
-  // --- 3 à 5. Fiche uniforme, confirmation, déplacement ----------------------
-  var champs = lireFicheAInscrire_(plages.fiche.getValues());
-  var fait = deplacerEtUniformiser_(ss, rdv, champs, dateCle, nomTech, duree);
-  if (!fait) { return; }
-
-  // --- 6. Remise à zéro de l'onglet et relecture ----------------------------
-  var vides = [];
-  for (var c = 0; c < cases.length; c++) { vides.push([false]); }
-  plages.cases.setValues(vides);
-  plages.fiche.offset(0, 3, plages.fiche.getNumRows(), 1).clearContent();
-  plages.duree.setValue(DUREE_RDV_DEFAUT);
-  plages.choix.clearContent();
-
-  ss.toast('Rendez-vous cédulé. Relecture de la file et des agendas…', 'Céduler', 30);
-  mettreAJourFileAttente(true);
-  mettreAJourAgendaTechs(true);
-
-  var message = fait.titre + '\nest dans l\'agenda de ' + nomTech + ', ' + fait.jourLisible + ' à ' + fait.heure + '.';
-  if (rdv.nbClient > 1) {
-    message += '\n\nCe client a un autre rendez-vous en file. Cédule-le maintenant : ' +
-               'la même journée sortira en premier dans les dates proposées.';
-  }
-  ui.alert('Rendez-vous cédulé', message, ui.ButtonSet.OK);
-}
-
-/**
- * Coeur de la cédule, partagé par l'onglet Céduler et par l'ajout d'un
- * rendez-vous depuis l'onglet des routes : bâtit la fiche uniforme,
- * demande la confirmation, déplace l'événement dans l'agenda du
- * technicien, puis écrit sa date, son heure, son titre et sa description.
- *
- * rdv : voir trouverRdvFile_. champs : voir lireFicheAInscrire_.
- * dateCle : "2026-12-15". Retourne { titre, jourLisible, heure }, ou null
- * si rien n'a été fait (annulation ou erreur, déjà expliquée à l'écran).
- */
-function deplacerEtUniformiser_(ss, rdv, champs, dateCle, nomTech, duree) {
-  var ui = SpreadsheetApp.getUi();
-  var tz = ss.getSpreadsheetTimeZone();
-
-  var correspondances = lireCorrespondances_(ss);
-  if (!correspondances) { return null; }
-
-  var calSource = calendrierParNom_(rdv.calendrier);
-  var calDestination = calendrierDuTechnicien_(ss, nomTech);
-  if (!calSource) { alerte('Calendrier "' + rdv.calendrier + '" introuvable avec ce compte.'); return null; }
-  if (!calDestination) { alerte('Le calendrier de ' + nomTech + ' est introuvable avec ce compte.'); return null; }
-
-  // --- La fiche uniforme ----------------------------------------------------
-  var evenementApi;
-  try {
-    var trouves = Calendar.Events.list(calSource.getId(), { iCalUID: rdv.id, maxResults: 5 });
-    evenementApi = (trouves.items && trouves.items.length) ? trouves.items[0] : null;
-  } catch (e) {
-    alerte('Impossible de lire l\'événement. Le service "Google Calendar API" est-il activé ?\n\n' + e);
-    return null;
-  }
-  if (!evenementApi) {
-    alerte('L\'événement n\'est plus dans le calendrier "' + rdv.calendrier + '". ' +
-           'Lance "Mettre à jour la file À céduler", puis recommence.');
-    return null;
-  }
-
-  var maintenant = new Date();
-  var fiche = construireFicheUniforme_(champs, {
-    code: codeDuSecteur_(champs.secteur, correspondances),
-    recuLe: rdv.recuLe,
-    ceduleLe: Utilities.formatDate(maintenant, tz, 'yyyy-MM-dd'),
-    technicien: nomTech,
-    descriptionOrigine: evenementApi.description || ''
-  });
-
-  var p = dateCle.split('-');
-  var jour = new Date(Number(p[0]), Number(p[1]) - 1, Number(p[2]));
-  var debut = prochainCreneau_(calDestination, jour, rdv.id);
-  var fin = new Date(debut.getTime() + duree * 60000);
-  var jourLisible = JOURS_COURTS[jour.getDay()] + ' ' + jour.getDate() + ' ' + MOIS_COURTS[jour.getMonth()];
-
-  // --- Confirmation ------------------------------------------------------
-  var reponse = ui.alert('Céduler ce rendez-vous ?',
-    fiche.titre + '\n\n' +
-    'Technicien : ' + nomTech + '\n' +
-    'Date : ' + jourLisible + ', à ' + Utilities.formatDate(debut, tz, 'HH:mm') + ' pour ' + duree + ' minutes\n\n' +
-    'L\'événement sera déplacé de "' + rdv.calendrier + '" vers l\'agenda de ' + nomTech +
-    ', et sa description sera réécrite sous la forme uniforme. L\'ancienne description est conservée sous "' +
-    MARQUEUR_NOTES_ORIGINE + '".',
-    ui.ButtonSet.OK_CANCEL);
-  if (reponse !== ui.Button.OK) { return null; }
-
-  // --- Déplacement, puis réécriture --------------------------------------
-  try {
-    Calendar.Events.move(calSource.getId(), evenementApi.id, calDestination.getId());
-  } catch (e) {
-    alerte('Le déplacement a échoué. Rien n\'a été modifié.\n\n' + e);
-    return null;
-  }
-
-  try {
-    var corrections = {
-      summary: fiche.titre,
-      description: fiche.description,
-      start: { dateTime: Utilities.formatDate(debut, tz, "yyyy-MM-dd'T'HH:mm:ssXXX"), timeZone: tz },
-      end:   { dateTime: Utilities.formatDate(fin, tz, "yyyy-MM-dd'T'HH:mm:ssXXX"), timeZone: tz }
-    };
-    // L'adresse de l'événement n'est réécrite que si la fiche en donne une.
-    if (champs.adresse) { corrections.location = champs.adresse; }
-    Calendar.Events.patch(corrections, calDestination.getId(), evenementApi.id);
-  } catch (e) {
-    alerte('L\'événement a été déplacé dans l\'agenda de ' + nomTech + ', mais sa date et sa fiche ' +
-           'n\'ont pas pu être écrites. Ouvre-le dans Google Agenda pour le corriger à la main.\n\n' + e);
-    return null;
-  }
-
-  return { titre: fiche.titre, jourLisible: jourLisible, heure: Utilities.formatDate(debut, tz, 'HH:mm') };
-}
-
-/**
- * Ajoute à la journée affichée dans l'onglet des routes le rendez-vous
- * coché dans "RDV possibles à ajouter". La fiche est uniformisée à partir
- * de ce que la file a détecté, sans passer par l'onglet Céduler : c'est
- * le raccourci pour remplir une journée, ou pour donner un rendez-vous de
- * plus à un technicien qui appelle en cours de journée.
- */
-function ajouterRdvAJournee() {
-  var ss = SpreadsheetApp.getActive();
-  var ui = SpreadsheetApp.getUi();
-  var tz = ss.getSpreadsheetTimeZone();
-
-  var shRoute = ss.getSheetByName(SHEET_TABLEAU);
-  var plageCases = ss.getRangeByName(PLAGE_ROUTE_AJOUT_CASES);
-  var plageCles = ss.getRangeByName(PLAGE_ROUTE_AJOUT_CLES);
-  if (!shRoute || !plageCases || !plageCles) {
-    alerte('L\'onglet "' + SHEET_TABLEAU + '" est incomplet : une plage nommée manque.');
-    return;
-  }
-
-  var nomTech = String(shRoute.getRange(CELLULE_TECHNICIEN).getValue() || '').trim();
-  var dateVal = shRoute.getRange(CELLULE_DATE).getValue();
-  if (!nomTech || !(dateVal instanceof Date) || isNaN(dateVal.getTime())) {
-    alerte('Choisis d\'abord un technicien et une date dans l\'onglet "' + SHEET_TABLEAU + '".');
-    return;
-  }
-
-  var cases = plageCases.getValues();
-  var cles = plageCles.getValues();
-  var cochees = [];
-  for (var i = 0; i < cases.length; i++) {
-    if (cases[i][0] === true && cles[i] && cles[i][0]) { cochees.push(String(cles[i][0]).trim()); }
-  }
-  if (cochees.length !== 1) { alerte('Coche un rendez-vous, et un seul, dans "RDV possibles à ajouter".'); return; }
-
-  var rdv = trouverRdvFile_(ss, cochees[0]);
-  if (!rdv) {
-    alerte('Ce rendez-vous n\'est plus dans la file. Lance "Mettre à jour la file À céduler", puis recommence.');
-    return;
-  }
-
-  var saisie = ui.prompt('Durée du rendez-vous',
-    rdv.client + '\n\nDurée en minutes (laisse vide pour ' + DUREE_RDV_DEFAUT + ') :', ui.ButtonSet.OK_CANCEL);
-  if (saisie.getSelectedButton() !== ui.Button.OK) { return; }
-  var duree = Number(String(saisie.getResponseText() || '').replace(/[^0-9]/g, ''));
-  if (!(duree >= 5)) { duree = DUREE_RDV_DEFAUT; }
-
-  var champs = {
-    client: rdv.client, secteur: rdv.secteur, referent: rdv.referent, bon: rdv.bon,
-    telephones: rdv.telephone, type: rdv.type, tags: '', travail: ''
-  };
-  var fait = deplacerEtUniformiser_(ss, rdv, champs, Utilities.formatDate(dateVal, tz, 'yyyy-MM-dd'), nomTech, duree);
-  if (!fait) { return; }
-
-  var vides = [];
-  for (var c = 0; c < cases.length; c++) { vides.push([cases[c][0] === '' ? '' : false]); }
-  plageCases.setValues(vides);
-
-  ss.toast('Rendez-vous ajouté. Relecture de la file et des agendas…', 'Céduler', 30);
-  mettreAJourFileAttente(true);
-  mettreAJourAgendaTechs(true);
-
-  ui.alert('Rendez-vous ajouté',
-    fait.titre + '\nest dans l\'agenda de ' + nomTech + ', ' + fait.jourLisible + ' à ' + fait.heure + '.\n\n' +
-    'Relance "Charger et optimiser" pour replacer la journée avec ce nouveau rendez-vous.',
-    ui.ButtonSet.OK);
-}
-
-/**
- * Cases à cocher des dates proposées (onglet Céduler) et des rendez-vous
- * à ajouter (onglet des routes) : une seule case par liste peut être
- * cochée à la fois. Appelée par onEdit (interface.gs). Une cellule de la
- * plage qui n'est pas une case (ligne d'espacement) est laissée vide.
+ * Gère les interactions dans TBD - Céduler :
+ * - changement de client (B4) : réinitialise la durée, les cases et les champs bleus ;
+ * - case cochée chez Marc ou Christian : décoche toutes les autres cases des 4 semaines.
  */
 function gererCasesCeduler_(e) {
   if (!e || !e.range) { return; }
-  if (remettreFicheAZero_(e)) { return; }
-  if (e.value !== 'TRUE') { return; }
-
-  var noms = [PLAGE_CEDULER_CASES, PLAGE_ROUTE_AJOUT_CASES];
   var feuille = e.range.getSheet();
-  var ligne = e.range.getRow();
+  if (feuille.getName() !== SHEET_TBD_CEDULER) { return; }
 
-  for (var n = 0; n < noms.length; n++) {
-    var cases = e.source.getRangeByName(noms[n]);
-    if (!cases || cases.getSheet().getSheetId() !== feuille.getSheetId()) { continue; }
-    if (e.range.getColumn() !== cases.getColumn() || ligne < cases.getRow() || ligne > cases.getLastRow()) { continue; }
+  var ss = feuille.getParent();
+  var plageChoix = ss.getRangeByName(PLAGE_CEDULER_CHOIX);
+  var plageMarc  = ss.getRangeByName(PLAGE_CEDULER_CASES_MARC);
+  var plageChris = ss.getRangeByName(PLAGE_CEDULER_CASES_CHRISTIAN);
 
-    var valeurs = cases.getValues();
-    for (var i = 0; i < valeurs.length; i++) {
-      if (valeurs[i][0] === '') { continue; }
-      valeurs[i][0] = (cases.getRow() + i === ligne);
-    }
-    cases.setValues(valeurs);
+  // 1. Changement de client sélectionné
+  if (plageChoix && e.range.getRow() === plageChoix.getRow() && e.range.getColumn() === plageChoix.getColumn()) {
+    var plageDuree = ss.getRangeByName(PLAGE_CEDULER_DUREE);
+    var plageFiche = ss.getRangeByName(PLAGE_CEDULER_FICHE);
+    if (plageDuree) { plageDuree.setValue(DUREE_RDV_DEFAUT); }
+    if (plageFiche) { plageFiche.offset(0, 3, plageFiche.getNumRows(), 1).clearContent(); }
+    decoucherPlageCases_(plageMarc);
+    decoucherPlageCases_(plageChris);
     return;
   }
-}
 
-/**
- * Quand le client choisi change dans l'onglet Céduler, tout ce qui avait
- * été saisi pour le client précédent est effacé : la date cochée, la
- * colonne "À inscrire" de la fiche et la durée, remise à sa valeur par
- * défaut. Retourne true si l'édition était bien celle du client.
- */
-function remettreFicheAZero_(e) {
-  var choix = e.source.getRangeByName(PLAGE_CEDULER_CHOIX);
-  if (!choix || choix.getSheet().getSheetId() !== e.range.getSheet().getSheetId()) { return false; }
-  if (e.range.getRow() !== choix.getRow() || e.range.getColumn() !== choix.getColumn()) { return false; }
+  // 2. Clic sur une case à cocher (Marc ou Christian)
+  var col = e.range.getColumn();
+  var row = e.range.getRow();
+  var estMarc  = plageMarc  && col === plageMarc.getColumn()  && row >= plageMarc.getRow()  && row <= plageMarc.getLastRow();
+  var estChris = plageChris && col === plageChris.getColumn() && row >= plageChris.getRow() && row <= plageChris.getLastRow();
+  if (!estMarc && !estChris) { return; }
 
-  var cases = e.source.getRangeByName(PLAGE_CEDULER_CASES);
-  if (cases) {
-    var valeurs = cases.getValues();
-    for (var i = 0; i < valeurs.length; i++) {
-      if (valeurs[i][0] !== '') { valeurs[i][0] = false; }
-    }
-    cases.setValues(valeurs);
+  if (e.range.getValue() === true) {
+    decoucherPlageCases_(plageMarc, estMarc ? row : -1);
+    decoucherPlageCases_(plageChris, estChris ? row : -1);
   }
-
-  var fiche = e.source.getRangeByName(PLAGE_CEDULER_FICHE);
-  if (fiche) { fiche.offset(0, 3, fiche.getNumRows(), 1).clearContent(); }
-
-  var duree = e.source.getRangeByName(PLAGE_CEDULER_DUREE);
-  if (duree) { duree.setValue(DUREE_RDV_DEFAUT); }
-  return true;
 }
 
-/**
- * Retrouve dans l'onglet À céduler le rendez-vous dont le libellé "Choix"
- * est celui de la liste déroulante. Les colonnes sont repérées par leur
- * en-tête. Retourne { id, calendrier, recuLe, nbClient, client, secteur,
- * referent, bon, telephone, type } ou null.
- */
-function trouverRdvFile_(ss, choix) {
-  var feuille = ss.getSheetByName(SHEET_FILE);
-  if (!feuille || feuille.getLastRow() < 2) { return null; }
-
-  var valeurs = feuille.getDataRange().getDisplayValues();
-  var entetes = valeurs[0];
-  var col = {
-    choix: entetes.indexOf('Choix'), id: entetes.indexOf('ID événement'),
-    calendrier: entetes.indexOf('Calendrier'), recu: entetes.indexOf('Reçu le'),
-    nb: entetes.indexOf('Nb RDV client'),
-    client: entetes.indexOf('Client'), secteur: entetes.indexOf('Secteur'),
-    referent: entetes.indexOf('Référent'), bon: entetes.indexOf('No de bon'),
-    telephone: entetes.indexOf('Téléphone'), type: entetes.indexOf('Type')
-  };
-  function lire(ligne, c) { return (c === -1) ? '' : String(ligne[c]).trim(); }
-  if (col.choix === -1 || col.id === -1 || col.calendrier === -1) { return null; }
-
-  for (var r = 1; r < valeurs.length; r++) {
-    if (String(valeurs[r][col.choix]).trim() === choix) {
-      return {
-        id: valeurs[r][col.id],
-        calendrier: valeurs[r][col.calendrier],
-        recuLe: (col.recu === -1) ? '' : valeurs[r][col.recu],
-        nbClient: (col.nb === -1) ? 1 : (Number(valeurs[r][col.nb]) || 1),
-        client: lire(valeurs[r], col.client), secteur: lire(valeurs[r], col.secteur),
-        referent: lire(valeurs[r], col.referent), bon: lire(valeurs[r], col.bon),
-        telephone: lire(valeurs[r], col.telephone), type: lire(valeurs[r], col.type)
-      };
+function decoucherPlageCases_(plage, saufLigne) {
+  if (!plage) { return; }
+  var debut = plage.getRow();
+  var vals = plage.getValues();
+  var modifie = false;
+  for (var i = 0; i < vals.length; i++) {
+    if (vals[i][0] === true && (debut + i) !== saufLigne) {
+      vals[i][0] = false;
+      modifie = true;
     }
   }
-  return null;
-}
-
-/** Calendrier dont le nom correspond, sans égard aux accents ni à la casse. */
-function calendrierParNom_(nom) {
-  var tous = CalendarApp.getAllCalendars();
-  for (var i = 0; i < tous.length; i++) {
-    if (normaliser_(tous[i].getName()) === normaliser_(nom)) { return tous[i]; }
-  }
-  return null;
-}
-
-function calendrierDuTechnicien_(ss, nomTech) {
-  var shParams = ss.getSheetByName(SHEET_PARAMS);
-  if (!shParams) { return null; }
-  var techniciens = lireTable_(shParams, COL_TECH_NOM);
-  for (var i = 0; i < techniciens.length; i++) {
-    if (normaliser_(champ_(techniciens[i], COL_TECH_NOM)) === normaliser_(nomTech)) {
-      return calendrierParNom_(String(champ_(techniciens[i], COL_TECH_CALENDAR) || '').trim());
-    }
-  }
-  return null;
-}
-
-/**
- * Heure à donner au rendez-vous : à la suite du dernier événement à
- * heure fixe déjà à l'agenda ce jour-là, sans jamais commencer avant
- * l'arrivée minimale chez un client. L'optimiseur de routes replacera
- * ensuite les rendez-vous de la journée dans le bon ordre.
- */
-function prochainCreneau_(calendrier, jour, idExclu) {
-  var minimum = minutesDeLHeure_(ARRIVEE_MIN_CLIENT, 480);
-  var debut = new Date(jour.getFullYear(), jour.getMonth(), jour.getDate(), Math.floor(minimum / 60), minimum % 60);
-
-  var events = calendrier.getEventsForDay(jour);
-  for (var i = 0; i < events.length; i++) {
-    if (events[i].isAllDayEvent() || events[i].getId() === idExclu) { continue; }
-    var fin = events[i].getEndTime();
-    if (fin.getTime() > debut.getTime()) { debut = fin; }
-  }
-  return debut;
-}
-
-// ---------------------------------------------------------------------------
-// FICHE UNIFORME (aucun appel à Google à partir d'ici)
-// ---------------------------------------------------------------------------
-
-/**
- * Lit la fiche à inscrire : quatre colonnes (Champ, Détecté, une colonne
- * vide, À inscrire). La valeur retenue est celle de "À inscrire" si elle
- * est remplie, sinon celle de "Détecté".
- */
-function lireFicheAInscrire_(valeurs) {
-  var parChamp = {};
-  for (var i = 0; i < valeurs.length; i++) {
-    var champ = normaliser_(valeurs[i][0]);
-    if (!champ) { continue; }
-    var corrige = String(valeurs[i][3] === null || valeurs[i][3] === undefined ? '' : valeurs[i][3]).trim();
-    var detecte = String(valeurs[i][1] === null || valeurs[i][1] === undefined ? '' : valeurs[i][1]).trim();
-    parChamp[champ] = corrige || detecte;
-  }
-  function lire(etiquette) { return parChamp[normaliser_(etiquette)] || ''; }
-
-  return {
-    client: lire(CHAMP_FICHE_CLIENT),
-    secteur: lire(CHAMP_FICHE_SECTEUR),
-    referent: lire(CHAMP_FICHE_REFERENT),
-    bon: lire(CHAMP_FICHE_BON),
-    telephones: lire(CHAMP_FICHE_TELEPHONES),
-    type: lire(CHAMP_FICHE_TYPE),
-    tags: lire(CHAMP_FICHE_TAGS),
-    travail: lire(CHAMP_FICHE_TRAVAIL),
-    adresse: lire(CHAMP_FICHE_ADRESSE),
-    notes: lire(CHAMP_FICHE_NOTES)
-  };
-}
-
-/**
- * Code à écrire dans le titre pour un secteur : le premier code de
- * Correspondances qui mène à ce secteur, en majuscules ("JONQ"). Si le
- * secteur n'y est pas, il est écrit tel quel.
- */
-function codeDuSecteur_(secteur, correspondances) {
-  var cible = cleFile_(secteur);
-  for (var code in correspondances.secteurs) {
-    if (cleFile_(correspondances.secteurs[code].secteur) === cible) { return code.toUpperCase(); }
-  }
-  return String(secteur || '').toUpperCase();
-}
-
-/**
- * "premier, #Bris" devient "#PREMIER #BRIS". Un suivi porte toujours
- * #SUIVI, placé en tête.
- */
-function tagsUniformes_(texte, estSuivi) {
-  var bruts = String(texte || '').split(/[\s,;]+/);
-  var tags = estSuivi ? ['#SUIVI'] : [];
-  for (var i = 0; i < bruts.length; i++) {
-    var t = bruts[i].replace(/^[#\[]+|\]+$/g, '').trim();
-    if (!t) { continue; }
-    var tag = '#' + normaliser_(t).toUpperCase();
-    if (tags.indexOf(tag) === -1) { tags.push(tag); }
-  }
-  return tags.join(' ');
-}
-
-/**
- * Titre et description uniformes d'un rendez-vous.
- *
- * champs : voir lireFicheAInscrire_. contexte : { code, recuLe, ceduleLe,
- * technicien, descriptionOrigine }. La description est en HTML simple,
- * comme Google Agenda l'attend : une ligne par renseignement, puis
- * l'ancienne description, intacte, sous MARQUEUR_NOTES_ORIGINE. Si
- * l'événement a déjà été uniformisé, seules ses notes d'origine sont
- * reprises, pour ne pas empiler les fiches.
- */
-function construireFicheUniforme_(champs, contexte) {
-  var estSuivi = normaliser_(champs.type).indexOf('suivi') === 0;
-  var titre = (contexte.code ? contexte.code + ' / ' : '') + champs.client + (estSuivi ? ' [SUIVI]' : '');
-
-  var origine = String(contexte.descriptionOrigine || '');
-  var position = origine.indexOf(MARQUEUR_NOTES_ORIGINE);
-  if (position !== -1) { origine = origine.substring(position + MARQUEUR_NOTES_ORIGINE.length); }
-  origine = origine.replace(/^(\s|<br\s*\/?>)+/i, '');
-
-  function ligne(etiquette, valeur) { return etiquette + ' : ' + echapperHtml_(valeur); }
-
-  var lignes = [
-    ligne('Référent', champs.referent),
-    ligne('Bon', champs.bon),
-    ligne('Téléphone', champs.telephones),
-    ligne('Type', estSuivi ? 'Suivi' : 'Appel'),
-    ligne('Tags', tagsUniformes_(champs.tags, estSuivi)),
-    ligne('Technicien', contexte.technicien),
-    ligne('Reçu le', contexte.recuLe),
-    ligne('Cédulé le', contexte.ceduleLe),
-    ligne('Travail', champs.travail),
-    ligne('Note au technicien', champs.notes || ''),
-    '',
-    MARQUEUR_NOTES_ORIGINE,
-    origine
-  ];
-
-  return { titre: titre, description: lignes.join('<br>') };
-}
-
-function echapperHtml_(texte) {
-  return String(texte === null || texte === undefined ? '' : texte)
-    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  if (modifie) { plage.setValues(vals); }
 }

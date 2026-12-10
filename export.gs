@@ -25,11 +25,12 @@
  *   - Confirmation explicite de l'utilisateur avant d'écrire quoi que ce
  *     soit, avec le détail de chaque changement d'heure.
  *
- * Dépend des constantes définies dans config.gs, et de plusieurs
- * fonctions partagées définies dans import.gs (lireTable_, champ_,
- * normaliser_, formatHeure_, genreEvenementSpecial_, positionLienMaps_),
- * calendrier.gs (parseHeureGrille_), optimize.gs (dateAvecHeure_) et
- * journal.gs (journaliser_, lireSuggestion_).
+ * Dépend des constantes définies dans config.gs, de plusieurs fonctions
+ * partagées définies dans import.gs (lireTable_, champ_, normaliser_,
+ * formatHeure_, genreEvenementSpecial_, positionLienMaps_),
+ * calendrier.gs (parseHeureGrille_), optimize.gs (dateAvecHeure_),
+ * journal.gs (journaliser_, lireSuggestion_) et ceduler.gs
+ * (actualiserJourneeTech_).
  */
 
 // ---------------------------------------------------------------------------
@@ -158,6 +159,9 @@ function copierRouteSelectionnee() {
 
   // --- 7. Écriture -------------------------------------------------------------
   appliquerMiseAJour_(verif.evenements, verif.evtInfo, carte.lienMapsUrl, cal, carte, evtEntrepot, evtDiner);
+
+  // Mise à jour ciblée des heures dans "À céduler" et de la journée dans "Journées techs"
+  actualiserApresCopieRoute_(ss, carte.technicien, verif.evenements, carte.date);
 
   ctx.detail = verif.evenements.length + ' RDV mis à jour';
   journaliser_('Copie confirmée', ctx);
@@ -506,6 +510,61 @@ function appliquerMiseAJour_(evenements, evtInfo, lienMapsUrl, cal, carte, evtEn
   if (carte.diner) {
     appliquerEvenementSpecial_(cal, evtDiner, TITRE_EVENEMENT_DINER, carte.diner,
       VALEUR_TAG_DINER, couleur);
+  }
+}
+
+/**
+ * Met à jour dans "À céduler" les nouvelles heures de chaque RDV de la
+ * journée copiée, puis actualise la journée correspondante dans
+ * "Journées techs" (défini dans ceduler.gs).
+ */
+function actualiserApresCopieRoute_(ss, nomTech, evenements, dateVal) {
+  var tz = ss.getSpreadsheetTimeZone();
+  var maintenant = new Date();
+  var horodatage = Utilities.formatDate(maintenant, tz, 'yyyy-MM-dd HH:mm');
+  var dateCle = Utilities.formatDate(dateVal, tz, 'yyyy-MM-dd');
+
+  var heuresParId = {};
+  for (var i = 0; i < evenements.length; i++) {
+    var e = evenements[i];
+    heuresParId[e.evt.getId()] = Utilities.formatDate(e.debut, tz, 'yyyy-MM-dd HH:mm');
+  }
+
+  var shFile = ss.getSheetByName(SHEET_FILE);
+  if (shFile && shFile.getLastRow() > 1) {
+    var range = shFile.getDataRange();
+    var valeurs = range.getValues();
+    var entetes = valeurs[0].map(function (h) { return String(h || '').trim(); });
+
+    var cId      = entetes.indexOf('ID événement');
+    var cTech    = entetes.indexOf('Technicien');
+    var cStatut  = entetes.indexOf('Statut');
+    var cPret    = entetes.indexOf('Prêt');
+    var cChoix   = entetes.indexOf('Choix');
+    var cMaj     = entetes.indexOf('Mis à jour');
+    var cDateRdv = entetes.indexOf('Date du RDV');
+    var statutCed = (typeof STATUT_CEDULE !== 'undefined') ? STATUT_CEDULE : 'Cédulé';
+
+    if (cId !== -1 && cDateRdv !== -1) {
+      var modifie = false;
+      for (var r = 1; r < valeurs.length; r++) {
+        var idEv = String(valeurs[r][cId]).trim();
+        if (!heuresParId[idEv]) { continue; }
+
+        valeurs[r][cDateRdv] = heuresParId[idEv];
+        if (cTech !== -1)   { valeurs[r][cTech] = nomTech; }
+        if (cStatut !== -1) { valeurs[r][cStatut] = statutCed; }
+        if (cPret !== -1)   { valeurs[r][cPret] = 'NON'; }
+        if (cChoix !== -1)  { valeurs[r][cChoix] = ''; }
+        if (cMaj !== -1)    { valeurs[r][cMaj] = horodatage; }
+        modifie = true;
+      }
+      if (modifie) { range.setValues(valeurs); }
+    }
+  }
+
+  if (typeof actualiserJourneeTech_ === 'function') {
+    actualiserJourneeTech_(ss, nomTech, dateCle, horodatage);
   }
 }
 
